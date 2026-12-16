@@ -535,7 +535,7 @@ const Parser = struct {
         var is_float = false;
         while (self.pos < self.input.len) {
             const c = self.input[self.pos];
-            if (c >= '0' and c <= '9' or c == '_') {
+            if ((c >= '0' and c <= '9') or c == '_') {
                 self.pos += 1;
             } else if (c == '.' or c == 'e' or c == 'E') {
                 is_float = true;
