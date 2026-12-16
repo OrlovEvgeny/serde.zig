@@ -66,12 +66,12 @@ pub fn parseWith(allocator: Allocator, input: []const u8, opts: ParseOptions) Pa
         .input = input,
         .pos = 0,
         .allocator = allocator,
-        .anchors = std.StringHashMap(Value).init(allocator),
+        .anchors = .empty,
         .options = opts,
     };
     defer {
         p.clearAnchors();
-        p.anchors.deinit();
+        p.anchors.deinit(allocator);
     }
     return p.parseDocument();
 }
@@ -92,12 +92,12 @@ pub fn parseAllWith(allocator: Allocator, input: []const u8, opts: ParseOptions)
         .input = input,
         .pos = 0,
         .allocator = allocator,
-        .anchors = std.StringHashMap(Value).init(allocator),
+        .anchors = .empty,
         .options = opts,
     };
     defer {
         p.clearAnchors();
-        p.anchors.deinit();
+        p.anchors.deinit(allocator);
     }
 
     while (true) {
@@ -129,7 +129,7 @@ const Parser = struct {
     input: []const u8,
     pos: usize,
     allocator: Allocator,
-    anchors: std.StringHashMap(Value),
+    anchors: compat.StringHashMapUnmanaged(Value) = .empty,
     options: ParseOptions = .{},
 
     fn parseDocument(self: *Parser) ParseError!Value {
@@ -242,7 +242,7 @@ const Parser = struct {
     fn saveAnchor(self: *Parser, name: []const u8, value: Value) ParseError!void {
         const copy = try self.deepClone(&value, 0);
         errdefer copy.deinit(self.allocator);
-        const entry = try self.anchors.getOrPut(name);
+        const entry = try self.anchors.getOrPut(self.allocator, name);
         if (entry.found_existing) entry.value_ptr.deinit(self.allocator);
         entry.value_ptr.* = copy;
     }

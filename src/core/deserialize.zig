@@ -539,7 +539,7 @@ fn deserializeMapSchema(
     const V = kind_mod.MapValueType(T);
     const managed = comptime kind_mod.isMapManaged(T);
 
-    var result: T = if (managed) T.init(allocator) else .{};
+    var result: T = if (managed) T.init(allocator) else if (comptime @hasDecl(T, "empty")) T.empty else .{};
     errdefer ownership.free(T, result, allocator, {}, ownership.borrowedInput(deserializer));
 
     var map = try deserializer.deserializeStruct(T);

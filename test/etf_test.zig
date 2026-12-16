@@ -28,13 +28,13 @@ test "typed schema, integer-key map, enum, and union rules" {
     try std.testing.expectEqual(@as(i32, 1), point.x);
     try std.testing.expectEqual(@as(i32, 2), point.y);
 
-    var source = std.AutoHashMap(u32, i32).init(allocator);
-    defer source.deinit();
-    try source.put(7, -9);
+    var source = serde.compat.initMap(std.AutoHashMap(u32, i32), allocator);
+    defer serde.compat.deinitMap(&source, allocator);
+    try serde.compat.putMap(&source, allocator, 7, -9);
     const map_bytes = try etf.toSlice(allocator, source);
     defer allocator.free(map_bytes);
     var decoded = try etf.fromSlice(std.AutoHashMap(u32, i32), allocator, map_bytes);
-    defer decoded.deinit();
+    defer serde.compat.deinitMap(&decoded, allocator);
     try std.testing.expectEqual(@as(?i32, -9), decoded.get(7));
 
     const Color = enum { red, green };

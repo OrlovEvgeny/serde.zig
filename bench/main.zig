@@ -406,12 +406,12 @@ pub fn main() !void {
 
     msgpack_input = try serde.msgpack.toSlice(gpa, nested_value);
     defer gpa.free(msgpack_input);
-    prepared_map = std.StringHashMap(u32).init(gpa);
-    defer prepared_map.deinit();
-    try prepared_map.put("alpha", 1);
-    try prepared_map.put("bravo", 2);
-    try prepared_map.put("charlie", 3);
-    try prepared_map.put("delta", 4);
+    prepared_map = compat.initMap(std.StringHashMap(u32), gpa);
+    defer compat.deinitMap(&prepared_map, gpa);
+    try compat.putMap(&prepared_map, gpa, "alpha", 1);
+    try compat.putMap(&prepared_map, gpa, "bravo", 2);
+    try compat.putMap(&prepared_map, gpa, "charlie", 3);
+    try compat.putMap(&prepared_map, gpa, "delta", 4);
     defer cpu_arena.deinit();
     try runAll(gpa, &results);
     if (options.baseline.len != 0) try applyBaseline(gpa, results.items, options.baseline, options.threshold_percent);
