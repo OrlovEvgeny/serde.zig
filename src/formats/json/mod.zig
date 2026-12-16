@@ -57,7 +57,7 @@ pub fn toSliceAllocWith(allocator: std.mem.Allocator, value: anytype, opts: Opti
     return result;
 }
 
-// Schema-aware API: external schema overrides T.serde declarations.
+// Schema-aware API: external schema overrides T.serde_options (or legacy T.serde) declarations.
 
 /// Serialize a value to a JSON byte slice with an external schema.
 pub fn toSliceSchema(allocator: std.mem.Allocator, value: anytype, comptime schema: anytype) ![]u8 {

@@ -9,7 +9,7 @@ engine is `serde.core`. Type authors and format authors can work independently.
 `serialize(T, value, &s, adapters)` and `deserialize(T, allocator, &d, adapters)`
 prefer `zerdeSerialize` / `zerdeDeserialize`, then the first matching external
 adapter, then reflection. `serializeSchema` / `deserializeSchema` take `schema`
-before `adapters`; explicit schema options override `T.serde`. Hooks bypass schema
+before `adapters`; explicit schema options override `T.serde_options` (and legacy `T.serde`). Hooks bypass schema
 inference. Nested adapters propagate through fields, optional values, pointers,
 sequences, maps and union payloads. Flatten applies to structs, not maps.
 

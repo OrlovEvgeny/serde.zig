@@ -30,7 +30,7 @@ pub fn serializeWith(
     return serializeSchema(T, value, serializer, {}, map);
 }
 
-/// Serialize with an external schema. Schema overrides T.serde.
+/// Serialize with an external schema. Schema overrides T.serde_options (or legacy T.serde).
 /// Types with zerdeSerialize bypass the schema.
 pub fn serializeSchema(
     comptime T: type,
