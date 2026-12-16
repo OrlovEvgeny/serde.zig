@@ -32,7 +32,7 @@ pub fn deserializeWith(
     return deserializeSchema(T, allocator, deserializer, {}, map);
 }
 
-/// Deserialize with an external schema. Schema overrides T.serde.
+/// Deserialize with an external schema. Schema overrides T.serde_options (or legacy T.serde).
 /// Types with zerdeDeserialize bypass the schema.
 pub fn deserializeSchema(
     comptime T: type,

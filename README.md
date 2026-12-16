@@ -392,7 +392,7 @@ const User = struct {
     name: []const u8,
     role: []const u8,
 
-    pub const serde = .{
+    pub const serde_options = .{
         .xml_attribute = .{.id},
         .xml_root = "user",
     };
@@ -539,7 +539,7 @@ The module takes over after the distribution handshake. EPMD, node handshakes, c
 
 ## Serde options
 
-Customize serialization behavior by declaring `pub const serde` on your types. All options are resolved at comptime.
+Customize serialization behavior by declaring `pub const serde_options` on your types. All options are resolved at comptime. Legacy `pub const serde` declarations remain supported for backward compatibility, though declaring both on the same type is a compile error.
 
 ### Field renaming
 
@@ -549,7 +549,7 @@ const User = struct {
     first_name: []const u8,
     last_name: []const u8,
 
-    pub const serde = .{
+    pub const serde_options = .{
         .rename = .{ .user_id = "id" },
         .rename_all = serde.NamingConvention.camel_case,
     };
@@ -569,7 +569,7 @@ const User = struct {
     user_id: u64,
     first_name: []const u8,
 
-    pub const serde = .{
+    pub const serde_options = .{
         // Serialize as "id", but accept "user_id" on input
         .rename_serialize = .{ .user_id = "id" },
         // Different case conventions per direction
@@ -592,7 +592,7 @@ Aliases let one field accept several input names during deserialization. They do
 const Config = struct {
     endpoint: []const u8,
 
-    pub const serde = .{
+    pub const serde_options = .{
         .alias = .{ .endpoint = &.{ "url", "uri", "addr" } },
     };
 };
@@ -608,7 +608,7 @@ Aliases combine with `rename` and `rename_all`:
 const User = struct {
     user_id: u64,
 
-    pub const serde = .{
+    pub const serde_options = .{
         .rename = .{ .user_id = "id" },
         .alias = .{ .user_id = &.{ "user_id", "userId", "uid" } },
     };
@@ -629,7 +629,7 @@ const Status = enum {
     inactive,
     in_review,
 
-    pub const serde = .{
+    pub const serde_options = .{
         .rename_all_serialize = serde.NamingConvention.SCREAMING_SNAKE_CASE,
         .rename_all_deserialize = serde.NamingConvention.SCREAMING_SNAKE_CASE,
         .alias = .{ .in_review = &.{ "in_review", "pending_review" } },
@@ -645,7 +645,7 @@ const Command = union(enum) {
     ping: void,
     execute: struct { query: []const u8 },
 
-    pub const serde = .{
+    pub const serde_options = .{
         .tag = serde.UnionTag.internal,
         .tag_field = "type",
         .rename = .{ .execute = "exec" },
@@ -666,7 +666,7 @@ const Secret = struct {
     email: ?[]const u8,
     tags: []const []const u8,
 
-    pub const serde = .{
+    pub const serde_options = .{
         .skip = .{
             .token = serde.SkipMode.always,
             .email = serde.SkipMode.@"null",
@@ -676,10 +676,10 @@ const Secret = struct {
 };
 ```
 
-Directional skip maps can be used in `pub const serde` or an external schema:
+Directional skip maps can be used in `pub const serde_options` or an external schema:
 
 ```zig
-pub const serde = .{
+pub const serde_options = .{
     .skip_serializing = .{ .secret = true },
     .skip_deserializing = .{ .computed = true },
 };
@@ -716,7 +716,7 @@ use the same core field and union rules as format conversion.
 ```zig
 const Strict = struct {
     x: i32,
-    pub const serde = .{
+    pub const serde_options = .{
         .deny_unknown_fields = true,
     };
 };
@@ -735,7 +735,7 @@ const User = struct {
     name: []const u8,
     meta: Metadata,
 
-    pub const serde = .{
+    pub const serde_options = .{
         .flatten = &[_][]const u8{"meta"},
     };
 };
@@ -751,7 +751,7 @@ const Command = union(enum) {
     ping: void,
     execute: struct { query: []const u8 },
 
-    pub const serde = .{
+    pub const serde_options = .{
         // .external (default): {"execute":{"query":"SELECT 1"}}
         // .internal:           {"type":"execute","query":"SELECT 1"}
         // .adjacent:           {"type":"execute","content":{"query":"SELECT 1"}}
@@ -770,7 +770,7 @@ const Status = enum(u8) {
     inactive = 1,
     pending = 2,
 
-    pub const serde = .{
+    pub const serde_options = .{
         .enum_repr = serde.EnumRepr.integer, // serialize as 0, 1, 2
     };
 };
@@ -784,7 +784,7 @@ const Event = struct {
     name: []const u8,
     created_at: i64,
 
-    pub const serde = .{
+    pub const serde_options = .{
         .with = .{
             .created_at = serde.helpers.UnixTimestampMs,
         },
@@ -837,9 +837,9 @@ const compact = try serde.json.toSliceSchema(allocator, point, compact_schema);
 // => {"a":1.0e0,"b":2.0e0}
 ```
 
-A schema accepts the same options as `pub const serde`: `rename`, `rename_all`, `rename_serialize`, `rename_deserialize`, `rename_all_serialize`, `rename_all_deserialize`, `alias`, `skip`, `skip_serializing`, `skip_deserializing`, `default`, `with`, `deny_unknown_fields`, `flatten`, `tag`, `tag_field`, `content_field`, `enum_repr`.
+A schema accepts the same options as `pub const serde_options`: `rename`, `rename_all`, `rename_serialize`, `rename_deserialize`, `rename_all_serialize`, `rename_all_deserialize`, `alias`, `skip`, `skip_serializing`, `skip_deserializing`, `default`, `with`, `deny_unknown_fields`, `flatten`, `tag`, `tag_field`, `content_field`, `enum_repr`.
 
-When a type declares `pub const serde` and you also pass an external schema, the external schema takes priority.
+When a type declares `pub const serde_options` (or legacy `pub const serde`) and you also pass an external schema, the external schema takes priority.
 
 Every format module has the `*Schema` variants: `toSliceSchema`, `toWriterSchema`, `fromSliceSchema`, `fromReaderSchema`, and so on.
 
