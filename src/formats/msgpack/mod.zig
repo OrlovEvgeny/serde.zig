@@ -573,16 +573,16 @@ test "known-length union headers" {
 }
 
 test "known-length map header" {
-    var map = std.StringHashMap(u8).init(testing.allocator);
-    defer map.deinit();
-    try map.put("k", 1);
+    var map = compat.initMap(std.StringHashMap(u8), testing.allocator);
+    defer compat.deinitMap(&map, testing.allocator);
+    try compat.putMap(&map, testing.allocator, "k", 1);
 
     const bytes = try toSlice(testing.allocator, map);
     defer testing.allocator.free(bytes);
     try testing.expectEqualSlices(u8, &.{ 0x81, 0xa1, 'k', 1 }, bytes);
 
-    var empty = std.StringHashMap(u8).init(testing.allocator);
-    defer empty.deinit();
+    var empty = compat.initMap(std.StringHashMap(u8), testing.allocator);
+    defer compat.deinitMap(&empty, testing.allocator);
     const empty_bytes = try toSlice(testing.allocator, empty);
     defer testing.allocator.free(empty_bytes);
     try testing.expectEqualSlices(u8, &.{0x80}, empty_bytes);
@@ -670,10 +670,10 @@ test "roundtrip union untagged" {
 }
 
 test "roundtrip StringHashMap" {
-    var map = std.StringHashMap(i32).init(testing.allocator);
-    defer map.deinit();
-    try map.put("a", 1);
-    try map.put("b", 2);
+    var map = compat.initMap(std.StringHashMap(i32), testing.allocator);
+    defer compat.deinitMap(&map, testing.allocator);
+    try compat.putMap(&map, testing.allocator, "a", 1);
+    try compat.putMap(&map, testing.allocator, "b", 2);
 
     const bytes = try toSlice(testing.allocator, map);
     defer testing.allocator.free(bytes);

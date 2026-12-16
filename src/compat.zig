@@ -15,11 +15,37 @@ pub const Writer = Io.Writer;
 pub const Limit = Io.Limit;
 pub const AllocatingWriter = Writer.Allocating;
 pub const ArrayList = std.ArrayList;
-pub const ArrayListUnmanaged = std.ArrayListUnmanaged;
+pub const ArrayListUnmanaged = std.ArrayList;
 pub const StringHashMap = std.StringHashMap;
+
+pub fn StringHashMapUnmanaged(comptime V: type) type {
+    return std.StringHashMapUnmanaged(V);
+}
 
 pub fn StringArrayHashMap(comptime V: type) type {
     return std.StringArrayHashMapUnmanaged(V);
+}
+
+pub fn initMap(comptime T: type, allocator: std.mem.Allocator) T {
+    if (comptime @hasDecl(T, "Unmanaged")) return T.init(allocator);
+    if (comptime @hasDecl(T, "empty")) return T.empty;
+    return .{};
+}
+
+pub fn putMap(
+    map: anytype,
+    allocator: std.mem.Allocator,
+    key: @TypeOf(@as(@TypeOf(map.*).KV, undefined).key),
+    value: @TypeOf(@as(@TypeOf(map.*).KV, undefined).value),
+) !void {
+    const T = @TypeOf(map.*);
+    if (comptime @hasDecl(T, "Unmanaged")) return map.put(key, value);
+    return map.put(allocator, key, value);
+}
+
+pub fn deinitMap(map: anytype, allocator: std.mem.Allocator) void {
+    const T = @TypeOf(map.*);
+    if (comptime @hasDecl(T, "Unmanaged")) map.deinit() else map.deinit(allocator);
 }
 
 pub fn staticBitSetEmpty(comptime size: usize) std.StaticBitSet(size) {

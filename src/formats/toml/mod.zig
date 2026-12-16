@@ -767,10 +767,10 @@ test "deserialize StringHashMap" {
 }
 
 test "roundtrip StringHashMap scalar values" {
-    var map = std.StringHashMap(i32).init(testing.allocator);
-    defer map.deinit();
-    try map.put("x", 1);
-    try map.put("y", 2);
+    var map = compat.initMap(std.StringHashMap(i32), testing.allocator);
+    defer compat.deinitMap(&map, testing.allocator);
+    try compat.putMap(&map, testing.allocator, "x", 1);
+    try compat.putMap(&map, testing.allocator, "y", 2);
 
     const Root = struct { data: std.StringHashMap(i32) };
     const bytes = try toSlice(testing.allocator, Root{ .data = map });
@@ -785,10 +785,10 @@ test "roundtrip StringHashMap scalar values" {
 
 test "roundtrip StringHashMap struct values" {
     const V = struct { val: i32 };
-    var map = std.StringHashMap(V).init(testing.allocator);
-    defer map.deinit();
-    try map.put("a", .{ .val = 10 });
-    try map.put("b", .{ .val = 20 });
+    var map = compat.initMap(std.StringHashMap(V), testing.allocator);
+    defer compat.deinitMap(&map, testing.allocator);
+    try compat.putMap(&map, testing.allocator, "a", .{ .val = 10 });
+    try compat.putMap(&map, testing.allocator, "b", .{ .val = 20 });
 
     const Root = struct { data: std.StringHashMap(V) };
     const bytes = try toSlice(testing.allocator, Root{ .data = map });
