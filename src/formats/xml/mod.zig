@@ -244,7 +244,7 @@ fn resolveRootName(comptime T: type, comptime schema: anytype) []const u8 {
             return schema.xml_root;
     }
     if (opt.hasSerdeOptions(T)) {
-        const serde_opts = T.serde;
+        const serde_opts = opt.getSerdeOptions(T);
         if (@hasField(@TypeOf(serde_opts), "xml_root") or @hasDecl(@TypeOf(serde_opts), "xml_root"))
             return serde_opts.xml_root;
     }
@@ -284,10 +284,10 @@ fn isXmlAttribute(comptime T: type, comptime field_name: []const u8, comptime sc
         }
     }
     if (!opt.hasSerdeOptions(T)) return false;
-    const serde = T.serde;
-    const SerdeTy = @TypeOf(serde);
+    const serde_opts = opt.getSerdeOptions(T);
+    const SerdeTy = @TypeOf(serde_opts);
     if (!@hasField(SerdeTy, "xml_attribute") and !@hasDecl(SerdeTy, "xml_attribute")) return false;
-    const attrs = serde.xml_attribute;
+    const attrs = serde_opts.xml_attribute;
     const attr_fields = reflect.structFields(@TypeOf(attrs));
     inline for (attr_fields) |f| {
         const val = @field(attrs, f.name);
@@ -611,6 +611,26 @@ test "roundtrip with xml_root and xml_attribute" {
     const result = try fromSlice(User, arena.allocator(), bytes);
     try testing.expectEqual(@as(u64, 42), result.id);
     try testing.expectEqualStrings("Alice", result.name);
+}
+
+test "roundtrip with serde_options xml_root and xml_attribute" {
+    const User = struct {
+        id: u64,
+        first_name: []const u8,
+        pub const serde_options = .{
+            .xml_attribute = .{.id},
+            .xml_root = "user",
+            .rename_all = opt.NamingConvention.camel_case,
+        };
+    };
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const original = User{ .id = 42, .first_name = "Alice" };
+    const bytes = try toSliceWith(arena.allocator(), original, .{ .xml_declaration = false });
+    try testing.expectEqualStrings("<user id=\"42\"><firstName>Alice</firstName></user>", bytes);
+    const result = try fromSlice(User, arena.allocator(), bytes);
+    try testing.expectEqual(@as(u64, 42), result.id);
+    try testing.expectEqualStrings("Alice", result.first_name);
 }
 
 test "serialize with rename" {

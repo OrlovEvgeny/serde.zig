@@ -536,3 +536,104 @@ fn internalAdapterPathsInner(allocator: std.mem.Allocator) !void {
 test "internal union payload adapters and hooks preserve their object representation" {
     try testing.checkAllAllocationFailures(alloc, internalAdapterPaths, .{});
 }
+
+test "serde_options avoids shadowing const serde import across structs, enums, unions, xml and file-as-struct" {
+    const FileUser = @import("file_struct_options.zig");
+
+    const Status = enum(u8) {
+        active = 0,
+        in_review = 1,
+
+        pub const serde_options = .{
+            .enum_repr = serde.EnumRepr.integer,
+        };
+    };
+
+    const Event = union(enum) {
+        created: struct { order_id: []const u8 },
+
+        pub const serde_options = .{
+            .tag = serde.UnionTag.internal,
+            .tag_field = "event_type",
+        };
+    };
+
+    const User = struct {
+        user_id: u64,
+        first_name: []const u8,
+        secret: []const u8 = "",
+        created_at: i64,
+        status: Status,
+
+        pub const serde_options = .{
+            .rename = .{ .user_id = "id" },
+            .rename_all = serde.NamingConvention.camel_case,
+            .skip = .{ .secret = serde.SkipMode.always },
+            .with = .{ .created_at = serde.helpers.UnixTimestampMs },
+            .deny_unknown_fields = true,
+        };
+
+        pub fn toJson(self: @This(), allocator: std.mem.Allocator) ![]u8 {
+            return serde.json.toSlice(allocator, self);
+        }
+    };
+
+    const XmlUser = struct {
+        id: u64,
+        first_name: []const u8,
+
+        pub const serde_options = .{
+            .xml_root = "user",
+            .xml_attribute = .{.id},
+            .rename_all = serde.NamingConvention.camel_case,
+        };
+    };
+
+    const user = User{
+        .user_id = 7,
+        .first_name = "Alice",
+        .secret = "hidden",
+        .created_at = 1_700_000_000,
+        .status = .in_review,
+    };
+    const json_bytes = try user.toJson(alloc);
+    defer alloc.free(json_bytes);
+    try testing.expectEqualStrings(
+        "{\"id\":7,\"firstName\":\"Alice\",\"createdAt\":1700000000000,\"status\":1}",
+        json_bytes,
+    );
+    var parsed_user = try serde.json.fromSliceManaged(User, alloc, json_bytes);
+    defer parsed_user.deinit();
+    try testing.expectEqual(@as(u64, 7), parsed_user.value.user_id);
+    try testing.expectEqualStrings("Alice", parsed_user.value.first_name);
+    try testing.expectEqual(@as(i64, 1_700_000_000), parsed_user.value.created_at);
+    try testing.expectEqual(Status.in_review, parsed_user.value.status);
+
+    const schema_override = .{ .rename = .{ .user_id = "uid" } };
+    const overridden = try serde.json.toSliceSchema(alloc, user, schema_override);
+    defer alloc.free(overridden);
+    try testing.expect(std.mem.indexOf(u8, overridden, "\"uid\":7") != null);
+
+    const event_bytes = try serde.json.toSlice(alloc, Event{ .created = .{ .order_id = "ord-1" } });
+    defer alloc.free(event_bytes);
+    try testing.expectEqualStrings("{\"event_type\":\"created\",\"order_id\":\"ord-1\"}", event_bytes);
+
+    const file_user = FileUser{ .user_id = 9, .first_name = "Bob" };
+    const file_json = try file_user.toJson(alloc);
+    defer alloc.free(file_json);
+    try testing.expectEqualStrings("{\"id\":9,\"firstName\":\"Bob\"}", file_json);
+    var parsed_file_user = try serde.json.fromSliceManaged(FileUser, alloc, file_json);
+    defer parsed_file_user.deinit();
+    try testing.expectEqual(@as(u64, 9), parsed_file_user.value.user_id);
+    try testing.expectEqualStrings("Bob", parsed_file_user.value.first_name);
+
+    const xml_bytes = try serde.xml.toSliceWith(alloc, XmlUser{ .id = 3, .first_name = "Ada" }, .{
+        .xml_declaration = false,
+    });
+    defer alloc.free(xml_bytes);
+    try testing.expectEqualStrings("<user id=\"3\"><firstName>Ada</firstName></user>", xml_bytes);
+    var parsed_xml = try serde.xml.fromSliceManaged(XmlUser, alloc, xml_bytes);
+    defer parsed_xml.deinit();
+    try testing.expectEqual(@as(u64, 3), parsed_xml.value.id);
+    try testing.expectEqualStrings("Ada", parsed_xml.value.first_name);
+}

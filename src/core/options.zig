@@ -29,14 +29,32 @@ pub const Direction = enum {
 };
 
 pub fn hasSerdeOptions(comptime T: type) bool {
-    return @hasDecl(T, "serde");
+    const has_new = comptime hasDeclSafe(T, "serde_options");
+    const has_legacy = comptime hasDeclSafe(T, "serde");
+    if (comptime has_new and has_legacy) {
+        @compileError(@typeName(T) ++ ": declares both serde_options and legacy serde; keep only one");
+    }
+    return has_new or has_legacy;
+}
+
+fn SerdeOptionsType(comptime T: type) type {
+    const has_new = hasDeclSafe(T, "serde_options");
+    const has_legacy = hasDeclSafe(T, "serde");
+    if (has_new and has_legacy) {
+        @compileError(@typeName(T) ++ ": declares both serde_options and legacy serde; keep only one");
+    }
+    return if (has_new) @TypeOf(T.serde_options) else @TypeOf(T.serde);
+}
+
+pub fn getSerdeOptions(comptime T: type) SerdeOptionsType(T) {
+    return if (comptime hasDeclSafe(T, "serde_options")) T.serde_options else T.serde;
 }
 
 fn hasFieldOrDecl(comptime S: type, comptime name: []const u8) bool {
     return @hasDecl(S, name) or @hasField(S, name);
 }
 
-// Priority: schema > T.serde. Void schema ({}) means no schema.
+// Priority: schema > T.serde_options (or legacy T.serde). Void schema ({}) means no schema.
 
 pub fn wireFieldName(comptime T: type, comptime field_name: []const u8) []const u8 {
     return wireFieldNameSchema(T, field_name, {});
@@ -54,7 +72,7 @@ pub fn wireFieldNameSchema(comptime T: type, comptime field_name: []const u8, co
             return convertCase(field_name, schema.rename_all);
     }
     if (hasSerdeOptions(T)) {
-        const opts = T.serde;
+        const opts = getSerdeOptions(T);
         if (hasFieldOrDecl(@TypeOf(opts), "rename")) {
             const renames = opts.rename;
             if (@hasField(@TypeOf(renames), field_name))
@@ -90,7 +108,7 @@ pub fn wireFieldNameForDir(comptime T: type, comptime field_name: []const u8, co
     }
 
     if (hasSerdeOptions(T)) {
-        const o = T.serde;
+        const o = getSerdeOptions(T);
         if (hasFieldOrDecl(@TypeOf(o), dir_rename)) {
             const renames = @field(o, dir_rename);
             if (@hasField(@TypeOf(renames), field_name))
@@ -118,7 +136,7 @@ pub fn getFieldAliases(comptime T: type, comptime field_name: []const u8, compti
         }
     }
     if (hasSerdeOptions(T)) {
-        const o = T.serde;
+        const o = getSerdeOptions(T);
         if (hasFieldOrDecl(@TypeOf(o), "alias")) {
             if (@hasField(@TypeOf(o.alias), field_name))
                 return @field(o.alias, field_name);
@@ -148,7 +166,7 @@ pub fn hasNameOverrides(comptime T: type, comptime schema: anytype) bool {
             @hasField(S, "alias")) return true;
     }
     if (hasSerdeOptions(T)) {
-        const O = @TypeOf(T.serde);
+        const O = @TypeOf(getSerdeOptions(T));
         if (hasFieldOrDecl(O, "rename") or hasFieldOrDecl(O, "rename_serialize") or
             hasFieldOrDecl(O, "rename_deserialize") or hasFieldOrDecl(O, "rename_all") or
             hasFieldOrDecl(O, "rename_all_serialize") or hasFieldOrDecl(O, "rename_all_deserialize") or
@@ -168,7 +186,7 @@ pub fn shouldSkipFieldSchema(comptime T: type, comptime field_name: []const u8, 
     if (@TypeOf(schema) != void) {
         if (@hasField(@TypeOf(schema), "skip")) {
             if (@hasField(@TypeOf(schema.skip), field_name)) {
-                if (@field(schema.skip, field_name) == .always) return true;
+                if (@as(SkipMode, @field(schema.skip, field_name)) == .always) return true;
                 if (@hasField(@TypeOf(schema), name)) {
                     const directional = @field(schema, name);
                     if (@hasField(@TypeOf(directional), field_name)) return @field(directional, field_name);
@@ -182,9 +200,9 @@ pub fn shouldSkipFieldSchema(comptime T: type, comptime field_name: []const u8, 
         }
     }
     if (!hasSerdeOptions(T)) return false;
-    const o = T.serde;
+    const o = getSerdeOptions(T);
     if (hasFieldOrDecl(@TypeOf(o), "skip")) {
-        if (@hasField(@TypeOf(o.skip), field_name) and @field(o.skip, field_name) == .always) return true;
+        if (@hasField(@TypeOf(o.skip), field_name) and @as(SkipMode, @field(o.skip, field_name)) == .always) return true;
     }
     if (hasFieldOrDecl(@TypeOf(o), name)) {
         const directional = @field(o, name);
@@ -203,15 +221,15 @@ pub fn isSkipIfNullSchema(comptime T: type, comptime field_name: []const u8, com
         if (@hasField(S, "skip")) {
             const skip = schema.skip;
             if (@hasField(@TypeOf(skip), field_name))
-                return @field(skip, field_name) == .null;
+                return @as(SkipMode, @field(skip, field_name)) == .null;
         }
     }
     if (!hasSerdeOptions(T)) return false;
-    const opts = T.serde;
+    const opts = getSerdeOptions(T);
     if (!hasFieldOrDecl(@TypeOf(opts), "skip")) return false;
     const skip = opts.skip;
     if (!@hasField(@TypeOf(skip), field_name)) return false;
-    return @field(skip, field_name) == .null;
+    return @as(SkipMode, @field(skip, field_name)) == .null;
 }
 
 pub fn isSkipIfEmpty(comptime T: type, comptime field_name: []const u8) bool {
@@ -224,15 +242,15 @@ pub fn isSkipIfEmptySchema(comptime T: type, comptime field_name: []const u8, co
         if (@hasField(S, "skip")) {
             const skip = schema.skip;
             if (@hasField(@TypeOf(skip), field_name))
-                return @field(skip, field_name) == .empty;
+                return @as(SkipMode, @field(skip, field_name)) == .empty;
         }
     }
     if (!hasSerdeOptions(T)) return false;
-    const opts = T.serde;
+    const opts = getSerdeOptions(T);
     if (!hasFieldOrDecl(@TypeOf(opts), "skip")) return false;
     const skip = opts.skip;
     if (!@hasField(@TypeOf(skip), field_name)) return false;
-    return @field(skip, field_name) == .empty;
+    return @as(SkipMode, @field(skip, field_name)) == .empty;
 }
 
 pub fn hasCustomSerializer(comptime T: type) bool {
@@ -274,7 +292,7 @@ pub fn denyUnknownFieldsSchema(comptime T: type, comptime schema: anytype) bool 
             return schema.deny_unknown_fields;
     }
     if (!hasSerdeOptions(T)) return false;
-    const opts = T.serde;
+    const opts = getSerdeOptions(T);
     if (hasFieldOrDecl(@TypeOf(opts), "deny_unknown_fields"))
         return opts.deny_unknown_fields;
     return false;
@@ -293,7 +311,7 @@ pub fn hasSerdeDefaultSchema(comptime T: type, comptime field_name: []const u8, 
         }
     }
     if (!hasSerdeOptions(T)) return false;
-    const opts = T.serde;
+    const opts = getSerdeOptions(T);
     if (!hasFieldOrDecl(@TypeOf(opts), "default")) return false;
     return @hasField(@TypeOf(opts.default), field_name);
 }
@@ -310,7 +328,7 @@ pub fn getSerdeDefaultSchema(comptime T: type, comptime field_name: []const u8, 
                 return @field(schema.default, field_name);
         }
     }
-    return @field(T.serde.default, field_name);
+    return @field(getSerdeOptions(T).default, field_name);
 }
 
 pub fn getEnumRepr(comptime T: type) EnumRepr {
@@ -318,13 +336,14 @@ pub fn getEnumRepr(comptime T: type) EnumRepr {
 }
 
 pub fn getEnumReprSchema(comptime T: type, comptime schema: anytype) EnumRepr {
+    const has_opts = hasSerdeOptions(T);
     const S = @TypeOf(schema);
     if (S != void) {
         if (@hasField(S, "enum_repr"))
             return schema.enum_repr;
     }
-    if (!hasSerdeOptions(T)) return .string;
-    const opts = T.serde;
+    if (!has_opts) return .string;
+    const opts = getSerdeOptions(T);
     if (hasFieldOrDecl(@TypeOf(opts), "enum_repr"))
         return opts.enum_repr;
     return .string;
@@ -335,13 +354,14 @@ pub fn getUnionTag(comptime T: type) UnionTag {
 }
 
 pub fn getUnionTagSchema(comptime T: type, comptime schema: anytype) UnionTag {
+    const has_opts = hasSerdeOptions(T);
     const S = @TypeOf(schema);
     if (S != void) {
         if (@hasField(S, "tag"))
             return schema.tag;
     }
-    if (!hasSerdeOptions(T)) return .external;
-    const opts = T.serde;
+    if (!has_opts) return .external;
+    const opts = getSerdeOptions(T);
     if (hasFieldOrDecl(@TypeOf(opts), "tag"))
         return opts.tag;
     return .external;
@@ -358,7 +378,7 @@ pub fn getTagFieldSchema(comptime T: type, comptime schema: anytype) []const u8 
             return schema.tag_field;
     }
     if (hasSerdeOptions(T)) {
-        const opts = T.serde;
+        const opts = getSerdeOptions(T);
         if (hasFieldOrDecl(@TypeOf(opts), "tag_field"))
             return opts.tag_field;
     }
@@ -376,7 +396,7 @@ pub fn getContentFieldSchema(comptime T: type, comptime schema: anytype) []const
             return schema.content_field;
     }
     if (hasSerdeOptions(T)) {
-        const opts = T.serde;
+        const opts = getSerdeOptions(T);
         if (hasFieldOrDecl(@TypeOf(opts), "content_field"))
             return opts.content_field;
     }
@@ -399,7 +419,7 @@ pub fn isFlattenedFieldSchema(comptime T: type, comptime field_name: []const u8,
         }
     }
     if (!hasSerdeOptions(T)) return false;
-    const opts = T.serde;
+    const opts = getSerdeOptions(T);
     if (!hasFieldOrDecl(@TypeOf(opts), "flatten")) return false;
     const flatten = opts.flatten;
     for (flatten) |f| {
@@ -419,7 +439,7 @@ pub fn getFlattenFieldsSchema(comptime T: type, comptime schema: anytype) []cons
             return schema.flatten;
     }
     if (!hasSerdeOptions(T)) return &.{};
-    const opts = T.serde;
+    const opts = getSerdeOptions(T);
     if (!hasFieldOrDecl(@TypeOf(opts), "flatten")) return &.{};
     return opts.flatten;
 }
@@ -437,7 +457,7 @@ pub fn hasFieldWithSchema(comptime T: type, comptime field_name: []const u8, com
         }
     }
     if (!hasSerdeOptions(T)) return false;
-    const opts = T.serde;
+    const opts = getSerdeOptions(T);
     if (!hasFieldOrDecl(@TypeOf(opts), "with")) return false;
     return @hasField(@TypeOf(opts.with), field_name);
 }
@@ -454,7 +474,7 @@ pub fn getFieldWithSchema(comptime T: type, comptime field_name: []const u8, com
                 return @field(schema.with, field_name);
         }
     }
-    return @field(T.serde.with, field_name);
+    return @field(getSerdeOptions(T).with, field_name);
 }
 
 const testing = std.testing;
@@ -801,4 +821,68 @@ test "matchesDeserializeName: dir-specific deser name + alias" {
     try testing.expect(matchesDeserializeName(Rec, "name", "n", {}));
     // ser name must NOT match deser direction
     try testing.expect(!matchesDeserializeName(Rec, "name", "title", {}));
+}
+
+test "serde_options declaration supports all option queries and schema override" {
+    const DummyHelper = struct {};
+    const User = struct {
+        user_id: u64,
+        first_name: []const u8,
+        secret: []const u8 = "",
+        email: ?[]const u8 = null,
+        tags: []const []const u8 = &.{},
+        created_at: i64 = 0,
+        meta: struct { version: u32 = 1 } = .{},
+
+        pub const serde_options = .{
+            .rename = .{ .user_id = "id" },
+            .rename_all = NamingConvention.camel_case,
+            .alias = .{ .user_id = &.{"uid"} },
+            .skip = .{
+                .secret = SkipMode.always,
+                .email = SkipMode.null,
+                .tags = SkipMode.empty,
+            },
+            .default = .{ .created_at = @as(i64, 42) },
+            .with = .{ .created_at = DummyHelper },
+            .flatten = &.{"meta"},
+            .deny_unknown_fields = true,
+        };
+    };
+    const Status = enum(u8) {
+        active = 0,
+        pub const serde_options = .{ .enum_repr = EnumRepr.integer };
+    };
+    const Event = union(enum) {
+        ping: void,
+        pub const serde_options = .{
+            .tag = UnionTag.adjacent,
+            .tag_field = "kind",
+            .content_field = "payload",
+        };
+    };
+    const Plain = struct { x: u32 };
+
+    try testing.expect(hasSerdeOptions(User));
+    try testing.expect(!hasSerdeOptions(Plain));
+    try testing.expect(!hasSerdeOptions(u32));
+    try testing.expectEqualStrings("id", comptime wireFieldName(User, "user_id"));
+    try testing.expectEqualStrings("firstName", comptime wireFieldName(User, "first_name"));
+    try testing.expect(matchesDeserializeName(User, "user_id", "uid", {}));
+    try testing.expect(comptime shouldSkipField(User, "secret", .serialize));
+    try testing.expect(comptime isSkipIfNull(User, "email"));
+    try testing.expect(comptime isSkipIfEmpty(User, "tags"));
+    try testing.expect(comptime hasSerdeDefault(User, "created_at"));
+    try testing.expectEqual(@as(i64, 42), comptime getSerdeDefault(User, "created_at"));
+    try testing.expect(comptime hasFieldWith(User, "created_at"));
+    try testing.expect(comptime getFieldWith(User, "created_at") == DummyHelper);
+    try testing.expect(comptime isFlattenedField(User, "meta"));
+    try testing.expect(comptime denyUnknownFields(User));
+    try testing.expectEqual(EnumRepr.integer, comptime getEnumRepr(Status));
+    try testing.expectEqual(UnionTag.adjacent, comptime getUnionTag(Event));
+    try testing.expectEqualStrings("kind", comptime getTagField(Event));
+    try testing.expectEqualStrings("payload", comptime getContentField(Event));
+
+    const schema = .{ .rename = .{ .user_id = "ID" } };
+    try testing.expectEqualStrings("ID", comptime wireFieldNameSchema(User, "user_id", schema));
 }
