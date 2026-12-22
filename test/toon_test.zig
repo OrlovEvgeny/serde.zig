@@ -319,3 +319,38 @@ test "toon number and string edge cases" {
     const ambiguous = try serde.toon.fromSlice([]const u8, arena.allocator(), "\"001\"");
     try testing.expectEqualStrings("001", ambiguous);
 }
+
+test "toon encode and decode integer-keyed map" {
+    var map = std.AutoHashMap(u32, i32).init(testing.allocator);
+    defer map.deinit();
+    try map.put(7, -9);
+
+    const bytes = try serde.toon.toSlice(testing.allocator, map);
+    defer testing.allocator.free(bytes);
+    try testing.expectEqualStrings("\"7\": -9", bytes);
+
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const parsed = try serde.toon.fromSlice(std.AutoHashMap(u32, i32), arena.allocator(), bytes);
+    try testing.expectEqual(@as(?i32, -9), parsed.get(7));
+}
+
+test "toon encode and decode struct with integer-keyed map field" {
+    const Doc = struct {
+        name: []const u8,
+        ids: std.AutoHashMap(u32, i32),
+    };
+    var ids = std.AutoHashMap(u32, i32).init(testing.allocator);
+    defer ids.deinit();
+    try ids.put(7, -9);
+
+    const bytes = try serde.toon.toSlice(testing.allocator, Doc{ .name = "x", .ids = ids });
+    defer testing.allocator.free(bytes);
+    try testing.expectEqualStrings("name: x\nids:\n  \"7\": -9", bytes);
+
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const parsed = try serde.toon.fromSlice(Doc, arena.allocator(), bytes);
+    try testing.expectEqualStrings("x", parsed.name);
+    try testing.expectEqual(@as(?i32, -9), parsed.ids.get(7));
+}

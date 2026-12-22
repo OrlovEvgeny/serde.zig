@@ -138,7 +138,14 @@ pub fn StructSerializer(comptime _map: anytype) type {
         pub fn serializeEntry(self: *Self, key: anytype, value: anytype) Error!void {
             try self.parent.writeComma();
             try self.parent.writeIndent();
-            try core_serialize.serializeSchema(@TypeOf(key), key, self.parent, {}, _map);
+            // JSON member names are strings. Integer map keys are written as
+            // quoted decimal text, which the core parses back into the key type.
+            const K = @TypeOf(key);
+            if (comptime @typeInfo(K) == .int or @typeInfo(K) == .comptime_int) {
+                self.parent.out.print("\"{d}\"", .{key}) catch return error.WriteFailed;
+            } else {
+                try core_serialize.serializeSchema(K, key, self.parent, {}, _map);
+            }
             self.parent.out.writeByte(':') catch return error.WriteFailed;
             if (self.parent.options.pretty) {
                 self.parent.out.writeByte(' ') catch return error.WriteFailed;
@@ -312,4 +319,78 @@ test "serialize union with payload" {
     const s = try serializeToString(Cmd{ .set = 42 }, .{});
     defer testing.allocator.free(s);
     try testing.expectEqualStrings("{\"set\":42}", s);
+}
+
+test "serialize map with integer key writes the key as a string" {
+    var map = std.AutoHashMap(u32, i32).init(testing.allocator);
+    defer map.deinit();
+    try map.put(7, -9);
+
+    const s = try serializeToString(map, .{});
+    defer testing.allocator.free(s);
+    try testing.expectEqualStrings("{\"7\":-9}", s);
+}
+
+test "serialize map with integer keys at type limits" {
+    // One entry per map keeps the output order deterministic.
+    inline for (.{
+        .{ u32, 0, "{\"0\":true}" },
+        .{ u8, std.math.maxInt(u8), "{\"255\":true}" },
+        .{ i8, std.math.minInt(i8), "{\"-128\":true}" },
+        .{ u64, std.math.maxInt(u64), "{\"18446744073709551615\":true}" },
+        .{ i64, std.math.minInt(i64), "{\"-9223372036854775808\":true}" },
+        .{ i128, std.math.minInt(i128), "{\"-170141183460469231731687303715884105728\":true}" },
+    }) |case| {
+        var map = std.AutoHashMap(case[0], bool).init(testing.allocator);
+        defer map.deinit();
+        try map.put(case[1], true);
+
+        const s = try serializeToString(map, .{});
+        defer testing.allocator.free(s);
+        try testing.expectEqualStrings(case[2], s);
+    }
+}
+
+test "serialize map with integer key pretty" {
+    var map = std.AutoHashMap(u32, i32).init(testing.allocator);
+    defer map.deinit();
+    try map.put(7, -9);
+
+    const s = try serializeToString(map, .{ .pretty = true, .indent = 2 });
+    defer testing.allocator.free(s);
+    try testing.expectEqualStrings("{\n  \"7\": -9\n}", s);
+}
+
+test "serialize nested integer-keyed maps" {
+    var inner = std.AutoHashMap(u8, bool).init(testing.allocator);
+    defer inner.deinit();
+    try inner.put(2, true);
+    var outer = std.AutoHashMap(u8, std.AutoHashMap(u8, bool)).init(testing.allocator);
+    defer outer.deinit();
+    try outer.put(1, inner);
+
+    const s = try serializeToString(outer, .{});
+    defer testing.allocator.free(s);
+    try testing.expectEqualStrings("{\"1\":{\"2\":true}}", s);
+}
+
+test "serialize struct with integer-keyed map field" {
+    const Doc = struct { ids: std.AutoHashMap(u32, i32) };
+    var map = std.AutoHashMap(u32, i32).init(testing.allocator);
+    defer map.deinit();
+    try map.put(7, -9);
+
+    const s = try serializeToString(Doc{ .ids = map }, .{});
+    defer testing.allocator.free(s);
+    try testing.expectEqualStrings("{\"ids\":{\"7\":-9}}", s);
+}
+
+test "serialize map with string key is unchanged" {
+    var map = std.StringHashMap(i32).init(testing.allocator);
+    defer map.deinit();
+    try map.put("a b", 1);
+
+    const s = try serializeToString(map, .{});
+    defer testing.allocator.free(s);
+    try testing.expectEqualStrings("{\"a b\":1}", s);
 }
