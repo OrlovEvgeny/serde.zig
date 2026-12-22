@@ -685,6 +685,129 @@ test "roundtrip StringHashMap" {
     try testing.expectEqual(@as(i32, 2), result.get("b").?);
 }
 
+test "roundtrip integer-keyed map" {
+    // Keys on both sides of each integer encoding boundary.
+    const keys = [_]i64{ std.math.minInt(i64), -2147483649, -33, -32, -1, 0, 127, 128, 65536, std.math.maxInt(i64) };
+    var map = std.AutoHashMap(i64, i64).init(testing.allocator);
+    defer map.deinit();
+    for (keys) |k| try map.put(k, k);
+
+    const bytes = try toSlice(testing.allocator, map);
+    defer testing.allocator.free(bytes);
+
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var result = try fromSlice(std.AutoHashMap(i64, i64), arena.allocator(), bytes);
+    try testing.expectEqual(@as(u32, keys.len), result.count());
+    for (keys) |k| try testing.expectEqual(@as(?i64, k), result.get(k));
+}
+
+test "roundtrip map with u64 max key" {
+    var map = std.AutoHashMap(u64, u8).init(testing.allocator);
+    defer map.deinit();
+    try map.put(std.math.maxInt(u64), 1);
+
+    const bytes = try toSlice(testing.allocator, map);
+    defer testing.allocator.free(bytes);
+
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var result = try fromSlice(std.AutoHashMap(u64, u8), arena.allocator(), bytes);
+    try testing.expectEqual(@as(?u8, 1), result.get(std.math.maxInt(u64)));
+}
+
+test "roundtrip struct with integer-keyed map field" {
+    const Inventory = struct {
+        name: []const u8,
+        counts: std.AutoHashMap(u32, u32),
+    };
+    var counts = std.AutoHashMap(u32, u32).init(testing.allocator);
+    defer counts.deinit();
+    try counts.put(101, 3);
+    try counts.put(202, 0);
+
+    const bytes = try toSlice(testing.allocator, Inventory{ .name = "shelf", .counts = counts });
+    defer testing.allocator.free(bytes);
+
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var result = try fromSlice(Inventory, arena.allocator(), bytes);
+    try testing.expectEqualStrings("shelf", result.name);
+    try testing.expectEqual(@as(u32, 2), result.counts.count());
+    try testing.expectEqual(@as(?u32, 3), result.counts.get(101));
+    try testing.expectEqual(@as(?u32, 0), result.counts.get(202));
+}
+
+test "roundtrip nested integer-keyed maps" {
+    var inner = std.AutoHashMap(i16, bool).init(testing.allocator);
+    defer inner.deinit();
+    try inner.put(-300, true);
+    var outer = std.AutoHashMap(u8, std.AutoHashMap(i16, bool)).init(testing.allocator);
+    defer outer.deinit();
+    try outer.put(1, inner);
+
+    const bytes = try toSlice(testing.allocator, outer);
+    defer testing.allocator.free(bytes);
+
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var result = try fromSlice(std.AutoHashMap(u8, std.AutoHashMap(i16, bool)), arena.allocator(), bytes);
+    try testing.expectEqual(@as(?bool, true), result.get(1).?.get(-300));
+}
+
+test "integer keys decode into StringHashMap as decimal text" {
+    // {"a": 1, -9: 2, 300: 3}. Two integer keys check that each key is
+    // copied out before the next one is decoded into the same buffer.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var result = try fromSlice(std.StringHashMap(i32), arena.allocator(), &.{ 0x83, 0xa1, 'a', 0x01, 0xf7, 0x02, 0xcd, 0x01, 0x2c, 0x03 });
+    try testing.expectEqual(@as(u32, 3), result.count());
+    try testing.expectEqual(@as(?i32, 1), result.get("a"));
+    try testing.expectEqual(@as(?i32, 2), result.get("-9"));
+    try testing.expectEqual(@as(?i32, 3), result.get("300"));
+}
+
+test "integer map key matches a field renamed to its decimal text" {
+    const Reading = struct {
+        seven: u8,
+        pub const serde = .{ .rename = .{ .seven = "7" } };
+    };
+    const result = try fromSlice(Reading, testing.allocator, &.{ 0x81, 0x07, 0x05 }); // {7: 5}
+    try testing.expectEqual(@as(u8, 5), result.seven);
+}
+
+test "integer map key is an unknown struct field" {
+    // {7: 1, "a": 2}
+    const input = [_]u8{ 0x82, 0x07, 0x01, 0xa1, 'a', 0x02 };
+    const Lenient = struct { a: u8 };
+    const result = try fromSlice(Lenient, testing.allocator, &input);
+    try testing.expectEqual(@as(u8, 2), result.a);
+
+    const Strict = struct {
+        a: u8,
+        pub const serde = .{ .deny_unknown_fields = true };
+    };
+    try testing.expectError(error.UnknownField, fromSlice(Strict, testing.allocator, &input));
+}
+
+fn decodeIntegerKeyedMap(allocator: std.mem.Allocator, bytes: []const u8) !void {
+    const map = try fromSlice(std.AutoHashMap(i32, []const u8), allocator, bytes);
+    defer core_deserialize.freeAllocated(std.AutoHashMap(i32, []const u8), map, allocator);
+    try testing.expectEqualStrings("minus nine", map.get(-9).?);
+}
+
+test "integer-keyed map decoding releases memory at every allocation failure" {
+    var map = std.AutoHashMap(i32, []const u8).init(testing.allocator);
+    defer map.deinit();
+    try map.put(-9, "minus nine");
+    try map.put(7, "seven");
+    try map.put(100000, "large");
+
+    const bytes = try toSlice(testing.allocator, map);
+    defer testing.allocator.free(bytes);
+    try testing.checkAllAllocationFailures(testing.allocator, decodeIntegerKeyedMap, .{bytes});
+}
+
 test "roundtrip tuple" {
     const Tuple = struct { i32, []const u8 };
     const bytes = try toSlice(testing.allocator, Tuple{ 42, "hello" });

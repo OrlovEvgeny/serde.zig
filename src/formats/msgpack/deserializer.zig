@@ -254,12 +254,25 @@ pub const MapAccess = struct {
 
     parent: *Deserializer,
     remaining: usize,
+    /// Decimal text of the current integer key; valid until the next `nextKey`.
+    /// 20 bytes hold any u64 or i64.
+    key_buffer: [20]u8 = undefined,
 
     pub const Error = DeserializeError;
 
     pub fn nextKey(self: *MapAccess, _: Allocator) Error!?[]const u8 {
         if (self.remaining == 0) return null;
         const tag = try self.parent.readByte();
+        // The core reads map keys as text and parses integer keys back, so
+        // integer keys are handed over as decimal text, as ETF does.
+        if (isUintTag(tag)) {
+            const value = try readUintValue(self.parent, tag);
+            return std.fmt.bufPrint(&self.key_buffer, "{d}", .{value}) catch return error.Overflow;
+        }
+        if (isSintTag(tag)) {
+            const value = try readIntValue(self.parent, tag);
+            return std.fmt.bufPrint(&self.key_buffer, "{d}", .{value}) catch return error.Overflow;
+        }
         const len = readStrLen(tag, self.parent) catch return error.WrongType;
         return try self.parent.readSlice(len);
     }
@@ -306,6 +319,16 @@ pub const SeqAccess = struct {
 
 fn isStrTag(tag: u8) bool {
     return (tag & 0xe0 == 0xa0) or tag == 0xd9 or tag == 0xda or tag == 0xdb;
+}
+
+/// Positive fixint and uint 8/16/32/64.
+fn isUintTag(tag: u8) bool {
+    return tag <= 0x7f or (tag >= 0xcc and tag <= 0xcf);
+}
+
+/// Negative fixint and int 8/16/32/64.
+fn isSintTag(tag: u8) bool {
+    return tag >= 0xe0 or (tag >= 0xd0 and tag <= 0xd3);
 }
 
 fn readStrLen(tag: u8, d: *Deserializer) DeserializeError!usize {
@@ -610,4 +633,85 @@ test "skip deeply nested arrays" {
     const tag = try d.readByte();
     try skipByTag(&d, tag);
     try testing.expectEqual(input.len, d.pos);
+}
+
+test "map accepts every integer key encoding" {
+    // {key: 1} with the key in each MessagePack integer format.
+    inline for (.{
+        .{ &[_]u8{0x00}, @as(i64, 0) },
+        .{ &[_]u8{0x7f}, @as(i64, 127) },
+        .{ &[_]u8{0xe0}, @as(i64, -32) },
+        .{ &[_]u8{0xff}, @as(i64, -1) },
+        .{ &[_]u8{ 0xcc, 0xff }, @as(i64, 255) },
+        .{ &[_]u8{ 0xcd, 0x01, 0x00 }, @as(i64, 256) },
+        .{ &[_]u8{ 0xce, 0x00, 0x01, 0x00, 0x00 }, @as(i64, 65536) },
+        .{ &[_]u8{ 0xcf, 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff }, @as(i64, std.math.maxInt(i64)) },
+        .{ &[_]u8{ 0xd0, 0x80 }, @as(i64, -128) },
+        .{ &[_]u8{ 0xd0, 0x05 }, @as(i64, 5) },
+        .{ &[_]u8{ 0xd1, 0x80, 0x00 }, @as(i64, -32768) },
+        .{ &[_]u8{ 0xd2, 0x80, 0x00, 0x00, 0x00 }, @as(i64, -2147483648) },
+        .{ &[_]u8{ 0xd3, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 }, @as(i64, std.math.minInt(i64)) },
+    }) |case| {
+        const input = [_]u8{0x81} ++ case[0].* ++ [_]u8{0x01};
+        var d = Deserializer.init(&input);
+        var map = try core_deserialize.deserialize(std.AutoHashMap(i64, u8), testing.allocator, &d, .{});
+        defer map.deinit();
+        try testing.expectEqual(@as(u32, 1), map.count());
+        try testing.expectEqual(@as(?u8, 1), map.get(case[1]));
+        try testing.expectEqual(input.len, d.pos);
+    }
+}
+
+test "map accepts a uint64 key above the i64 range" {
+    const input = [_]u8{ 0x81, 0xcf, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01 };
+    var d = Deserializer.init(&input);
+    var map = try core_deserialize.deserialize(std.AutoHashMap(u64, u8), testing.allocator, &d, .{});
+    defer map.deinit();
+    try testing.expectEqual(@as(?u8, 1), map.get(std.math.maxInt(u64)));
+}
+
+test "integer map key is returned as decimal text" {
+    var d = Deserializer.init(&.{ 0x82, 0xf7, 0x01, 0xcf, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x02 });
+    var access = try d.deserializeStruct(struct {});
+    try testing.expectEqualStrings("-9", (try access.nextKey(testing.allocator)).?);
+    try access.skipValue();
+    try testing.expectEqualStrings("18446744073709551615", (try access.nextKey(testing.allocator)).?);
+    try access.skipValue();
+    try testing.expectEqual(@as(?[]const u8, null), try access.nextKey(testing.allocator));
+}
+
+test "map rejects keys that are neither strings nor integers" {
+    inline for (.{
+        &[_]u8{0xc0}, // nil
+        &[_]u8{0xc3}, // true
+        &[_]u8{ 0xca, 0x3f, 0x80, 0x00, 0x00 }, // float32 1.0
+        &[_]u8{ 0xc4, 0x01, 'a' }, // bin
+        &[_]u8{0x90}, // empty array
+        &[_]u8{0x80}, // empty map
+    }) |key| {
+        const input = [_]u8{0x81} ++ key.* ++ [_]u8{0x01};
+        var d = Deserializer.init(&input);
+        try testing.expectError(error.WrongType, core_deserialize.deserialize(std.AutoHashMap(i64, u8), testing.allocator, &d, .{}));
+    }
+}
+
+test "truncated integer map key reports UnexpectedEof" {
+    inline for (.{
+        &[_]u8{ 0x81, 0xcd, 0x00 },
+        &[_]u8{ 0x81, 0xcf, 0x00, 0x00 },
+        &[_]u8{ 0x81, 0xd3 },
+    }) |input| {
+        var d = Deserializer.init(input);
+        try testing.expectError(error.UnexpectedEof, core_deserialize.deserialize(std.AutoHashMap(i64, u8), testing.allocator, &d, .{}));
+    }
+}
+
+test "integer map key outside the key type is rejected" {
+    inline for (.{
+        &[_]u8{ 0x81, 0xcd, 0x01, 0x2c, 0x01 }, // {300: 1}
+        &[_]u8{ 0x81, 0xff, 0x01 }, // {-1: 1}
+    }) |input| {
+        var d = Deserializer.init(input);
+        try testing.expectError(error.WrongType, core_deserialize.deserialize(std.AutoHashMap(u8, u8), testing.allocator, &d, .{}));
+    }
 }
