@@ -811,7 +811,6 @@ test "integer-keyed map output is valid JSON" {
     const bytes = try toSlice(testing.allocator, map);
     defer testing.allocator.free(bytes);
 
-    // std.json is an independent parser: it rejects unquoted member names.
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const parsed = try std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(), bytes, .{});

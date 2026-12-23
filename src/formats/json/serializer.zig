@@ -332,7 +332,6 @@ test "serialize map with integer key writes the key as a string" {
 }
 
 test "serialize map with integer keys at type limits" {
-    // One entry per map keeps the output order deterministic.
     inline for (.{
         .{ u32, 0, "{\"0\":true}" },
         .{ u8, std.math.maxInt(u8), "{\"255\":true}" },
