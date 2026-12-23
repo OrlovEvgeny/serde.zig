@@ -314,3 +314,26 @@ test "cross-format roundtrip: union with payload" {
         try testing.expectEqual(v, result.v);
     }
 }
+
+// Integer-keyed map field (msgpack and ZON have separate map-key bugs; XML
+// map keys must be strings).
+
+test "cross-format roundtrip: integer-keyed map field" {
+    const Doc = struct { ids: std.AutoHashMap(u32, i32) };
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var ids = std.AutoHashMap(u32, i32).init(a);
+    try ids.put(0, 1);
+    try ids.put(7, -9);
+    try ids.put(std.math.maxInt(u32), 2);
+
+    inline for (.{ serde.json, serde.toon, serde.yaml, serde.toml, serde.etf }) |format| {
+        const bytes = try format.toSlice(a, Doc{ .ids = ids });
+        const result = try format.fromSlice(Doc, a, bytes);
+        try testing.expectEqual(@as(u32, 3), result.ids.count());
+        try testing.expectEqual(@as(?i32, 1), result.ids.get(0));
+        try testing.expectEqual(@as(?i32, -9), result.ids.get(7));
+        try testing.expectEqual(@as(?i32, 2), result.ids.get(std.math.maxInt(u32)));
+    }
+}

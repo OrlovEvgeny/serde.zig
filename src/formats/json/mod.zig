@@ -767,6 +767,86 @@ test "roundtrip empty map" {
     try testing.expectEqual(@as(u32, 0), result.count());
 }
 
+test "roundtrip integer-keyed map" {
+    var map = std.AutoHashMap(i64, []const u8).init(testing.allocator);
+    defer map.deinit();
+    try map.put(std.math.minInt(i64), "min");
+    try map.put(-1, "minus one");
+    try map.put(0, "zero");
+    try map.put(std.math.maxInt(i64), "max");
+
+    const bytes = try toSlice(testing.allocator, map);
+    defer testing.allocator.free(bytes);
+
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var result = try fromSlice(std.AutoHashMap(i64, []const u8), arena.allocator(), bytes);
+    try testing.expectEqual(@as(u32, 4), result.count());
+    try testing.expectEqualStrings("min", result.get(std.math.minInt(i64)).?);
+    try testing.expectEqualStrings("minus one", result.get(-1).?);
+    try testing.expectEqualStrings("zero", result.get(0).?);
+    try testing.expectEqualStrings("max", result.get(std.math.maxInt(i64)).?);
+}
+
+test "roundtrip map with u64 max key" {
+    var map = std.AutoHashMap(u64, u8).init(testing.allocator);
+    defer map.deinit();
+    try map.put(std.math.maxInt(u64), 1);
+
+    const bytes = try toSlice(testing.allocator, map);
+    defer testing.allocator.free(bytes);
+
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var result = try fromSlice(std.AutoHashMap(u64, u8), arena.allocator(), bytes);
+    try testing.expectEqual(@as(?u8, 1), result.get(std.math.maxInt(u64)));
+}
+
+test "integer-keyed map output is valid JSON" {
+    var map = std.AutoHashMap(i32, i32).init(testing.allocator);
+    defer map.deinit();
+    try map.put(-5, 1);
+    try map.put(7, 2);
+
+    const bytes = try toSlice(testing.allocator, map);
+    defer testing.allocator.free(bytes);
+
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const parsed = try std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(), bytes, .{});
+    try testing.expectEqual(@as(usize, 2), parsed.object.count());
+    try testing.expectEqual(@as(i64, 1), parsed.object.get("-5").?.integer);
+    try testing.expectEqual(@as(i64, 2), parsed.object.get("7").?.integer);
+}
+
+test "roundtrip struct with integer-keyed map field" {
+    const Inventory = struct {
+        name: []const u8,
+        counts: std.AutoHashMap(u32, u32),
+    };
+    var counts = std.AutoHashMap(u32, u32).init(testing.allocator);
+    defer counts.deinit();
+    try counts.put(101, 3);
+    try counts.put(202, 0);
+
+    const bytes = try toSlice(testing.allocator, Inventory{ .name = "shelf", .counts = counts });
+    defer testing.allocator.free(bytes);
+
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var result = try fromSlice(Inventory, arena.allocator(), bytes);
+    try testing.expectEqualStrings("shelf", result.name);
+    try testing.expectEqual(@as(u32, 2), result.counts.count());
+    try testing.expectEqual(@as(?u32, 3), result.counts.get(101));
+    try testing.expectEqual(@as(?u32, 0), result.counts.get(202));
+}
+
+test "integer key that overflows the key type is rejected" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    try testing.expectError(error.InvalidNumber, fromSlice(std.AutoHashMap(u8, i32), arena.allocator(), "{\"300\":1}"));
+}
+
 test "roundtrip untagged union" {
     const opts = @import("../../core/options.zig");
     const Val = union(enum) {
