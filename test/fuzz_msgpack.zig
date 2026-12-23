@@ -39,6 +39,9 @@ export fn LLVMFuzzerTestOneInput(data: [*]const u8, size: usize) callconv(.c) c_
     _ = serde.msgpack.fromSlice(i32, a, input) catch {};
     _ = serde.msgpack.fromSlice([]const i32, a, input) catch {};
     _ = serde.msgpack.fromSlice(Address, a, input) catch {};
+    _ = serde.msgpack.fromSlice(std.AutoHashMap(i64, i32), a, input) catch {};
+    _ = serde.msgpack.fromSlice(std.AutoHashMap(u8, []const u8), a, input) catch {};
+    _ = serde.msgpack.fromSlice(std.StringHashMap(i32), a, input) catch {};
 
     return 0;
 }
