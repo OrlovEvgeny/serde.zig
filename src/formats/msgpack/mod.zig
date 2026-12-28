@@ -1124,3 +1124,39 @@ test "deserialize error: type mismatch" {
     const result = fromSlice(Point, testing.allocator, bytes);
     try testing.expectError(error.WrongType, result);
 }
+
+test "skip unknown extensions before known fields" {
+    const Document = struct { id: u8 };
+    // Opaque payloads may contain otherwise invalid MessagePack tags.
+    // Timestamp encodings cover seconds-only, seconds+nanos, and signed seconds.
+    const fixtures = .{
+        [_]u8{ 0xc7, 0, 1 },
+        [_]u8{ 0xc7, 2, 1, 0xc1, 0xc1 },
+        [_]u8{ 0xc8, 0, 2, 1, 0xc1, 0xc1 },
+        [_]u8{ 0xc9, 0, 0, 0, 2, 1, 0xc1, 0xc1 },
+        [_]u8{ 0xd4, 1, 0xc1 },
+        [_]u8{ 0xd5, 1, 0xc1, 0xc1 },
+        [_]u8{ 0xd6, 0xff, 0, 0, 0, 42 },
+        [_]u8{ 0xd7, 0xff, 0, 0, 0, 0, 0, 0, 0, 42 },
+        [_]u8{ 0xc7, 12, 0xff, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff },
+        [_]u8{ 0xd8, 1, 0xc1, 0xc1, 0xc1, 0xc1, 0xc1, 0xc1, 0xc1, 0xc1, 0xc1, 0xc1, 0xc1, 0xc1, 0xc1, 0xc1, 0xc1, 0xc1 },
+    };
+    inline for (fixtures) |extension| {
+        const prefix = [_]u8{ 0x82, 0xa2, 't', 's' };
+        const suffix = [_]u8{ 0xa2, 'i', 'd', 7 };
+        const direct = prefix ++ extension ++ suffix;
+        const nested = prefix ++ [_]u8{ 0x91, 0x81, 0xa1, 'x' } ++ extension ++ suffix;
+        try testing.expectEqual(@as(u8, 7), (try fromSlice(Document, testing.allocator, &direct)).id);
+        try testing.expectEqual(@as(u8, 7), (try fromSlice(Document, testing.allocator, &nested)).id);
+    }
+
+    const Strict = struct {
+        id: u8,
+        pub const serde = .{ .deny_unknown_fields = true };
+    };
+    const bytes = [_]u8{ 0x82, 0xa2, 't', 's', 0xd6, 0xff, 0, 0, 0, 42, 0xa2, 'i', 'd', 7 };
+    try testing.expectError(error.UnknownField, fromSlice(Strict, testing.allocator, &bytes));
+
+    // Skipping extensions is not the same as deserializing them as a typed value.
+    try testing.expectError(error.WrongType, fromSlice(u8, testing.allocator, &.{ 0xd4, 1, 0 }));
+}
