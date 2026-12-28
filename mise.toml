@@ -1,5 +1,5 @@
 [tools]
-zig = "0.17.0"
+zig = "0.17.1"
 
 [tasks.fmt]
 # zig fmt from 0.17 rewrites builtins that 0.15 and 0.16 do not have.

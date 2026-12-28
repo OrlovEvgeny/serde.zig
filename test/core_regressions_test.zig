@@ -149,7 +149,7 @@ fn managedPathsInner(allocator: std.mem.Allocator) !void {
     var map = try serde.json.fromSliceManaged(std.StringHashMap(i32), allocator, "{\"a\":1}");
     defer map.deinit();
     // A retained allocator must refer to the heap arena, even after return.
-    try map.value.put("b", 2);
+    try serde.compat.putMap(&map.value, map.arena.allocator(), "b", 2);
     try testing.expectEqual(@as(i32, 2), map.value.get("b").?);
 }
 test "managed results own all formats and retain a stable allocator" {

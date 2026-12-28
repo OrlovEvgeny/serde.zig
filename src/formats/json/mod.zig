@@ -627,10 +627,10 @@ test "roundtrip flatten struct" {
 }
 
 test "roundtrip StringHashMap" {
-    var map = std.StringHashMap(i32).init(testing.allocator);
-    defer map.deinit();
-    try map.put("a", 1);
-    try map.put("b", 2);
+    var map = compat.initMap(std.StringHashMap(i32), testing.allocator);
+    defer compat.deinitMap(&map, testing.allocator);
+    try compat.putMap(&map, testing.allocator, "a", 1);
+    try compat.putMap(&map, testing.allocator, "b", 2);
 
     const bytes = try toSlice(testing.allocator, map);
     defer testing.allocator.free(bytes);
@@ -638,6 +638,23 @@ test "roundtrip StringHashMap" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     var result = try fromSlice(std.StringHashMap(i32), arena.allocator(), bytes);
+    try testing.expectEqual(@as(i32, 1), result.get("a").?);
+    try testing.expectEqual(@as(i32, 2), result.get("b").?);
+}
+
+test "roundtrip unmanaged StringHashMap" {
+    const Map = compat.StringHashMapUnmanaged(i32);
+    var map: Map = .empty;
+    defer map.deinit(testing.allocator);
+    try map.put(testing.allocator, "a", 1);
+    try map.put(testing.allocator, "b", 2);
+
+    const bytes = try toSlice(testing.allocator, map);
+    defer testing.allocator.free(bytes);
+
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var result = try fromSlice(Map, arena.allocator(), bytes);
     try testing.expectEqual(@as(i32, 1), result.get("a").?);
     try testing.expectEqual(@as(i32, 2), result.get("b").?);
 }
@@ -754,8 +771,8 @@ test "StringHashMap key with escape is unescaped" {
 }
 
 test "roundtrip empty map" {
-    var map = std.StringHashMap(i32).init(testing.allocator);
-    defer map.deinit();
+    var map = compat.initMap(std.StringHashMap(i32), testing.allocator);
+    defer compat.deinitMap(&map, testing.allocator);
 
     const bytes = try toSlice(testing.allocator, map);
     defer testing.allocator.free(bytes);

@@ -16,7 +16,7 @@ jobs:
       fail-fast: false
       matrix:
         # Releases are tested on every stable Zig version documented in README.md.
-        zig: ["0.15.2", "0.16.0", "0.17.0"]
+        zig: ["0.15.2", "0.16.0", "0.17.1"]
     steps:
       - uses: actions/checkout@v4
 
