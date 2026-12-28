@@ -1,4 +1,5 @@
 const std = @import("std");
+const compat = @import("compat");
 const core_deserialize = @import("../../core/deserialize.zig");
 const reflect = @import("../../reflect.zig");
 
@@ -655,7 +656,7 @@ test "map accepts every integer key encoding" {
         const input = [_]u8{0x81} ++ case[0].* ++ [_]u8{0x01};
         var d = Deserializer.init(&input);
         var map = try core_deserialize.deserialize(std.AutoHashMap(i64, u8), testing.allocator, &d, .{});
-        defer map.deinit();
+        defer compat.deinitMap(&map, testing.allocator);
         try testing.expectEqual(@as(u32, 1), map.count());
         try testing.expectEqual(@as(?u8, 1), map.get(case[1]));
         try testing.expectEqual(input.len, d.pos);
@@ -666,7 +667,7 @@ test "map accepts a uint64 key above the i64 range" {
     const input = [_]u8{ 0x81, 0xcf, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01 };
     var d = Deserializer.init(&input);
     var map = try core_deserialize.deserialize(std.AutoHashMap(u64, u8), testing.allocator, &d, .{});
-    defer map.deinit();
+    defer compat.deinitMap(&map, testing.allocator);
     try testing.expectEqual(@as(?u8, 1), map.get(std.math.maxInt(u64)));
 }
 

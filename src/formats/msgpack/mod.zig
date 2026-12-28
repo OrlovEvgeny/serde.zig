@@ -2,6 +2,9 @@
 //!
 //! Compact binary format. Serialize with `toSlice` / `toWriter`, and
 //! deserialize with `fromSlice` / `fromReader`.
+//! Integer map keys are decoded as decimal text before conversion to the target
+//! key type. In a string-keyed map, wire keys 7 and "7" denote the same entry;
+//! as with other duplicate map keys, the last value wins.
 
 const std = @import("std");
 const compat = @import("compat");
@@ -688,9 +691,9 @@ test "roundtrip StringHashMap" {
 test "roundtrip integer-keyed map" {
     // Keys on both sides of each integer encoding boundary.
     const keys = [_]i64{ std.math.minInt(i64), -2147483649, -33, -32, -1, 0, 127, 128, 65536, std.math.maxInt(i64) };
-    var map = std.AutoHashMap(i64, i64).init(testing.allocator);
-    defer map.deinit();
-    for (keys) |k| try map.put(k, k);
+    var map = compat.initMap(std.AutoHashMap(i64, i64), testing.allocator);
+    defer compat.deinitMap(&map, testing.allocator);
+    for (keys) |k| try compat.putMap(&map, testing.allocator, k, k);
 
     const bytes = try toSlice(testing.allocator, map);
     defer testing.allocator.free(bytes);
@@ -703,9 +706,9 @@ test "roundtrip integer-keyed map" {
 }
 
 test "roundtrip map with u64 max key" {
-    var map = std.AutoHashMap(u64, u8).init(testing.allocator);
-    defer map.deinit();
-    try map.put(std.math.maxInt(u64), 1);
+    var map = compat.initMap(std.AutoHashMap(u64, u8), testing.allocator);
+    defer compat.deinitMap(&map, testing.allocator);
+    try compat.putMap(&map, testing.allocator, std.math.maxInt(u64), 1);
 
     const bytes = try toSlice(testing.allocator, map);
     defer testing.allocator.free(bytes);
@@ -721,10 +724,10 @@ test "roundtrip struct with integer-keyed map field" {
         name: []const u8,
         counts: std.AutoHashMap(u32, u32),
     };
-    var counts = std.AutoHashMap(u32, u32).init(testing.allocator);
-    defer counts.deinit();
-    try counts.put(101, 3);
-    try counts.put(202, 0);
+    var counts = compat.initMap(std.AutoHashMap(u32, u32), testing.allocator);
+    defer compat.deinitMap(&counts, testing.allocator);
+    try compat.putMap(&counts, testing.allocator, 101, 3);
+    try compat.putMap(&counts, testing.allocator, 202, 0);
 
     const bytes = try toSlice(testing.allocator, Inventory{ .name = "shelf", .counts = counts });
     defer testing.allocator.free(bytes);
@@ -739,12 +742,12 @@ test "roundtrip struct with integer-keyed map field" {
 }
 
 test "roundtrip nested integer-keyed maps" {
-    var inner = std.AutoHashMap(i16, bool).init(testing.allocator);
-    defer inner.deinit();
-    try inner.put(-300, true);
-    var outer = std.AutoHashMap(u8, std.AutoHashMap(i16, bool)).init(testing.allocator);
-    defer outer.deinit();
-    try outer.put(1, inner);
+    var inner = compat.initMap(std.AutoHashMap(i16, bool), testing.allocator);
+    defer compat.deinitMap(&inner, testing.allocator);
+    try compat.putMap(&inner, testing.allocator, -300, true);
+    var outer = compat.initMap(std.AutoHashMap(u8, std.AutoHashMap(i16, bool)), testing.allocator);
+    defer compat.deinitMap(&outer, testing.allocator);
+    try compat.putMap(&outer, testing.allocator, 1, inner);
 
     const bytes = try toSlice(testing.allocator, outer);
     defer testing.allocator.free(bytes);
@@ -765,6 +768,15 @@ test "integer keys decode into StringHashMap as decimal text" {
     try testing.expectEqual(@as(?i32, 1), result.get("a"));
     try testing.expectEqual(@as(?i32, 2), result.get("-9"));
     try testing.expectEqual(@as(?i32, 3), result.get("300"));
+}
+
+test "integer and string keys that normalize equally replace the previous value" {
+    const Map = std.StringHashMap([]const u8);
+    // {7: "a", "7": "b"}; release both the replaced value and its duplicate key.
+    const result = try fromSlice(Map, testing.allocator, &.{ 0x82, 0x07, 0xa1, 'a', 0xa1, '7', 0xa1, 'b' });
+    defer core_deserialize.freeAllocated(Map, result, testing.allocator);
+    try testing.expectEqual(@as(u32, 1), result.count());
+    try testing.expectEqualStrings("b", result.get("7").?);
 }
 
 test "integer map key matches a field renamed to its decimal text" {
@@ -797,11 +809,11 @@ fn decodeIntegerKeyedMap(allocator: std.mem.Allocator, bytes: []const u8) !void 
 }
 
 test "integer-keyed map decoding releases memory at every allocation failure" {
-    var map = std.AutoHashMap(i32, []const u8).init(testing.allocator);
-    defer map.deinit();
-    try map.put(-9, "minus nine");
-    try map.put(7, "seven");
-    try map.put(100000, "large");
+    var map = compat.initMap(std.AutoHashMap(i32, []const u8), testing.allocator);
+    defer compat.deinitMap(&map, testing.allocator);
+    try compat.putMap(&map, testing.allocator, -9, "minus nine");
+    try compat.putMap(&map, testing.allocator, 7, "seven");
+    try compat.putMap(&map, testing.allocator, 100000, "large");
 
     const bytes = try toSlice(testing.allocator, map);
     defer testing.allocator.free(bytes);
