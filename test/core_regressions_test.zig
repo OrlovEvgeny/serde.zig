@@ -637,3 +637,38 @@ test "serde_options avoids shadowing const serde import across structs, enums, u
     try testing.expectEqual(@as(u64, 3), parsed_xml.value.id);
     try testing.expectEqualStrings("Ada", parsed_xml.value.first_name);
 }
+
+test "skip modes preserve caller-defined enum and literal tag comparisons" {
+    const Mode = enum { empty, never, always, null };
+    const rules = .{ .skip = .{
+        .secret = Mode.always,
+        .optional = Mode.null,
+        .tags = Mode.empty,
+        .id = Mode.never,
+    } };
+    const Legacy = struct {
+        id: u8,
+        secret: u8 = 0,
+        optional: ?u8 = null,
+        tags: []const u8 = "",
+        pub const serde = rules;
+    };
+    const Current = struct {
+        id: u8,
+        secret: u8 = 0,
+        optional: ?u8 = null,
+        tags: []const u8 = "",
+        pub const serde_options = rules;
+    };
+    const schema = .{ .skip = .{ .id = .never, .secret = .always, .optional = .null, .tags = .empty } };
+    inline for (.{ Legacy, Current }) |T| {
+        inline for (.{ {}, schema }) |s| {
+            const bytes = try serde.json.toSliceSchema(alloc, T{ .id = 7, .secret = 42 }, s);
+            defer alloc.free(bytes);
+            try testing.expectEqualStrings("{\"id\":7}", bytes);
+            var parsed = try serde.json.fromSliceManagedSchema(T, alloc, "{\"id\":7,\"secret\":99}", s);
+            defer parsed.deinit();
+            try testing.expectEqual(@as(u8, 0), parsed.value.secret);
+        }
+    }
+}

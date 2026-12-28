@@ -186,7 +186,7 @@ pub fn shouldSkipFieldSchema(comptime T: type, comptime field_name: []const u8, 
     if (@TypeOf(schema) != void) {
         if (@hasField(@TypeOf(schema), "skip")) {
             if (@hasField(@TypeOf(schema.skip), field_name)) {
-                if (@as(SkipMode, @field(schema.skip, field_name)) == .always) return true;
+                if (@field(schema.skip, field_name) == .always) return true;
                 if (@hasField(@TypeOf(schema), name)) {
                     const directional = @field(schema, name);
                     if (@hasField(@TypeOf(directional), field_name)) return @field(directional, field_name);
@@ -202,7 +202,7 @@ pub fn shouldSkipFieldSchema(comptime T: type, comptime field_name: []const u8, 
     if (!hasSerdeOptions(T)) return false;
     const o = getSerdeOptions(T);
     if (hasFieldOrDecl(@TypeOf(o), "skip")) {
-        if (@hasField(@TypeOf(o.skip), field_name) and @as(SkipMode, @field(o.skip, field_name)) == .always) return true;
+        if (@hasField(@TypeOf(o.skip), field_name) and @field(o.skip, field_name) == .always) return true;
     }
     if (hasFieldOrDecl(@TypeOf(o), name)) {
         const directional = @field(o, name);
@@ -221,7 +221,7 @@ pub fn isSkipIfNullSchema(comptime T: type, comptime field_name: []const u8, com
         if (@hasField(S, "skip")) {
             const skip = schema.skip;
             if (@hasField(@TypeOf(skip), field_name))
-                return @as(SkipMode, @field(skip, field_name)) == .null;
+                return @field(skip, field_name) == .null;
         }
     }
     if (!hasSerdeOptions(T)) return false;
@@ -229,7 +229,7 @@ pub fn isSkipIfNullSchema(comptime T: type, comptime field_name: []const u8, com
     if (!hasFieldOrDecl(@TypeOf(opts), "skip")) return false;
     const skip = opts.skip;
     if (!@hasField(@TypeOf(skip), field_name)) return false;
-    return @as(SkipMode, @field(skip, field_name)) == .null;
+    return @field(skip, field_name) == .null;
 }
 
 pub fn isSkipIfEmpty(comptime T: type, comptime field_name: []const u8) bool {
@@ -242,7 +242,7 @@ pub fn isSkipIfEmptySchema(comptime T: type, comptime field_name: []const u8, co
         if (@hasField(S, "skip")) {
             const skip = schema.skip;
             if (@hasField(@TypeOf(skip), field_name))
-                return @as(SkipMode, @field(skip, field_name)) == .empty;
+                return @field(skip, field_name) == .empty;
         }
     }
     if (!hasSerdeOptions(T)) return false;
@@ -250,7 +250,7 @@ pub fn isSkipIfEmptySchema(comptime T: type, comptime field_name: []const u8, co
     if (!hasFieldOrDecl(@TypeOf(opts), "skip")) return false;
     const skip = opts.skip;
     if (!@hasField(@TypeOf(skip), field_name)) return false;
-    return @as(SkipMode, @field(skip, field_name)) == .empty;
+    return @field(skip, field_name) == .empty;
 }
 
 pub fn hasCustomSerializer(comptime T: type) bool {
