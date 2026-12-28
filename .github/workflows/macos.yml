@@ -1,0 +1,39 @@
+name: macOS compatibility
+
+on:
+  schedule:
+    - cron: '37 5 * * 2'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: macOS (Zig 0.17.1)
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+
+      - name: Build
+        run: zig build
+
+      - name: Run tests
+        run: zig build test
+
+      - name: Run ReleaseSafe tests
+        run: zig build test -Doptimize=ReleaseSafe
+
+      - name: Check compile-time field diagnostics
+        run: python test/check_compile_errors.py
+
+      - name: Build examples, fuzz targets, and documentation
+        run: zig build examples fuzz docs
+
+      - name: Test packaged integrations
+        run: python test/check_package.py
