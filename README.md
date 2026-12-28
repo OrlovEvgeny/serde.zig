@@ -10,10 +10,10 @@ serde.zig uses Zig's comptime reflection (`@typeInfo`) to serialize and deserial
 
 ## Quick start
 
-Add the v1.2.4 dependency:
+Add the v1.3.0 dependency:
 
 ```sh
-zig fetch --save https://github.com/OrlovEvgeny/serde.zig/archive/refs/tags/v1.2.4.tar.gz
+zig fetch --save https://github.com/OrlovEvgeny/serde.zig/archive/refs/tags/v1.3.0.tar.gz
 ```
 
 In `build.zig`, connect the public module to your executable:
@@ -64,6 +64,13 @@ serde.zig supports Zig 0.15.2, 0.16.0 and 0.17.1, and CI also tracks Zig master:
 | `0.16.0`              | supported                                                         |
 | `0.15.2`              | supported compatibility baseline                                  |
 | `0.18-dev` / `master` | supported against current development snapshots and tracked in CI |
+
+Linux and Windows run the pull request CI matrix above. macOS runs separately
+with Zig 0.17.1 in the weekly and manually triggered
+[compatibility workflow](https://github.com/OrlovEvgeny/serde.zig/actions/workflows/macos.yml).
+Tagged releases run the stable Zig test matrix on Linux.
+
+See the [v1.3.0 release notes](docs/v1.3.0.md) for changes and migration details.
 
 ## Why serde.zig?
 
@@ -310,14 +317,34 @@ const color = try serde.json.fromSlice(Color, allocator, bytes);
 ### Maps
 
 ```zig
-var map = std.StringHashMap(i32).init(allocator);
-defer map.deinit();
-try map.put("a", 1);
-try map.put("b", 2);
+var parsed = try serde.json.fromSliceManaged(
+    std.StringHashMap(i32), allocator, "{\"a\":1,\"b\":2}",
+);
+defer parsed.deinit();
 
-const bytes = try serde.json.toSlice(allocator, map);
-// => {"a":1,"b":2}
+const bytes = try serde.json.toSlice(allocator, parsed.value);
+defer allocator.free(bytes);
+// => {"a":1,"b":2} (map order may vary)
 ```
+
+JSON writes ordinary integer map keys as quoted decimal object names.
+MessagePack supports integer wire keys as well as strings. For example:
+
+```zig
+const wire = [_]u8{ 0x81, 7, 42 }; // MessagePack map {7: 42}
+var numbers = try serde.msgpack.fromSliceManaged(
+    std.AutoHashMap(u32, i32), allocator, &wire,
+);
+defer numbers.deinit();
+
+const json = try serde.json.toSlice(allocator, numbers.value);
+defer allocator.free(json);
+// => {"7":42}
+```
+
+MessagePack integer keys are converted through decimal text for typed map
+decoding. In a string-keyed map, integer `7` and string `"7"` refer to the
+same entry; the last value wins.
 
 ### CSV
 
@@ -1051,8 +1078,9 @@ const result = serde.json.fromSlice(Config, allocator, input) catch |err| switch
 
 ## Format options
 
-Each format has a `fromSliceWith` entry point that takes format-specific
-deserialize options. JSON also takes serializer options through `toSliceWith`.
+JSON, MessagePack, ETF, YAML, TOON and CSV provide a `fromSliceWith` entry
+point for format-specific options or a dialect. JSON also takes serializer
+options through `toSliceWith`.
 
 ### JSON (`serde.json.DeserializeOptions`)
 
@@ -1066,6 +1094,29 @@ const val = try serde.json.fromSliceWith(Config, allocator, input, .{
 
 The defaults reject input that violates RFC 8259. Set `lenient_null_to_zero` to
 read JSON `null` as `0` for non-optional numeric fields.
+
+### MessagePack (`serde.msgpack.DeserializeOptions`)
+
+```zig
+const Record = struct { id: u8 };
+const input = [_]u8{ 0x81, 0xa2, 'i', 'd', 7 };
+const value = try serde.msgpack.fromSliceWith(Record, allocator, &input, .{
+    .max_depth = 1, // a single typed map is allowed
+});
+// value.id == 7
+```
+
+Typed maps, arrays and tagged-union maps are limited to 256 nesting levels
+by default. A deeper typed value returns `error.MaxDepthExceeded`. Use a
+lower limit on small thread stacks or with types that have large stack
+frames, and raise it only for trusted input with adequate stack space.
+The limit counts typed container nesting, not bytes of stack usage.
+`fromSliceWithSchema` accepts the same options and an external schema.
+
+Unknown values, including MessagePack extension values, are skipped
+iteratively without consuming the typed nesting limit. This does not add
+typed extension or timestamp decoding. A struct that denies unknown fields
+still rejects those fields.
 
 ### YAML (`serde.yaml.DeserializeOptions`)
 
@@ -1119,6 +1170,14 @@ previously parsed silently:
 CSV `fromSlice` is also stricter: a data row with fewer fields than the header
 errors. Pass a dialect with `.strict_field_count = false` to retain legacy
 behavior.
+
+In v1.3.0, MessagePack rejects typed nesting beyond the default limit of 256.
+For trusted, legitimately deeper inputs, pass `.max_depth` through
+`serde.msgpack.fromSliceWith` or `fromSliceWithSchema`. Callers that
+exhaustively switch on MessagePack deserialization errors may need to handle
+`error.MaxDepthExceeded`. The legacy type-level `serde` declaration remains
+supported; migrate to `serde_options` at your convenience, but keep only one
+of the two declarations on a type.
 
 ## Performance
 
