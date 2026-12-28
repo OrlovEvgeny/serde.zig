@@ -164,6 +164,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: test
     permissions:
+      actions: read
       pages: write
       id-token: write
     environment:
@@ -180,9 +181,41 @@ jobs:
         run: zig build docs
 
       - uses: actions/upload-pages-artifact@v3
+        id: upload
         with:
+          name: github-pages-${{ github.run_attempt }}
           path: zig-out/docs
+
+      # The upload may finish before the artifact is visible to the listing API.
+      # Use the current attempt's artifact ID, not an earlier attempt's upload.
+      - name: Wait for Pages artifact
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_NAME: github-pages-${{ github.run_attempt }}
+          ARTIFACT_ID: ${{ steps.upload.outputs.artifact_id }}
+        run: |
+          for attempt in {1..12}; do
+            if curl --silent --show-error --fail --max-time 5 \
+                -H "Authorization: Bearer $GH_TOKEN" \
+                -H "Accept: application/vnd.github+json" \
+                "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$ARTIFACT_NAME" \
+                | jq -e --arg name "$ARTIFACT_NAME" --arg id "$ARTIFACT_ID" '
+                    (.artifacts | map(select(.name == $name))) as $matches
+                    | .total_count == 1 and ($matches | length) == 1
+                      and ($matches[0].id | tostring) == $id
+                      and $matches[0].expired == false
+                  ' >/dev/null; then
+              echo "Pages artifact $ARTIFACT_ID is visible."
+              exit 0
+            fi
+            if [ "$attempt" -lt 12 ]; then sleep 5; fi
+          done
+          echo "::error::Pages artifact $ARTIFACT_ID did not become visible."
+          exit 1
 
       - name: Deploy to GitHub Pages
         id: deploy
         uses: actions/deploy-pages@v4
+        with:
+          artifact_name: github-pages-${{ github.run_attempt }}
