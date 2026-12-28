@@ -1,6 +1,5 @@
 const std = @import("std");
 const serde = @import("serde");
-const options = serde;
 
 const Database = struct {
     host: []const u8,
@@ -14,12 +13,12 @@ const AppConfig = struct {
     database: Database,
     features: []const []const u8,
 
-    pub const serde = .{
+    pub const serde_options = .{
         .xml_root = "config",
         .xml_attribute = .{ .id, .version },
     };
 };
-const public_schema = .{ .skip = .{ .database = options.SkipMode.always } };
+const public_schema = .{ .skip = .{ .database = serde.SkipMode.always } };
 
 pub fn main() !void {
     const allocator = std.heap.page_allocator;

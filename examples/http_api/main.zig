@@ -1,19 +1,18 @@
 const std = @import("std");
 const serde = @import("serde");
-const options = serde;
 
 const Event = union(enum) {
     created: struct { order_id: []const u8, total_cents: u64 },
     shipped: struct { order_id: []const u8, tracking_number: []const u8 },
     cancelled: struct { order_id: []const u8, reason: []const u8 },
 
-    pub const serde = .{ .tag = options.UnionTag.internal, .tag_field = "event_type" };
+    pub const serde_options = .{ .tag = serde.UnionTag.internal, .tag_field = "event_type" };
 };
 const Metadata = struct {
     request_id: []const u8,
     received_at: i64,
 
-    pub const serde = .{ .rename_all = options.NamingConvention.camel_case };
+    pub const serde_options = .{ .rename_all = serde.NamingConvention.camel_case };
 };
 const Acknowledgement = struct {
     order_id: []const u8,
@@ -22,11 +21,11 @@ const Acknowledgement = struct {
     internal_token: []const u8 = "",
     metadata: Metadata,
 
-    pub const serde = .{
-        .rename_all = options.NamingConvention.camel_case,
+    pub const serde_options = .{
+        .rename_all = serde.NamingConvention.camel_case,
         .skip = .{
-            .internal_token = options.SkipMode.always,
-            .tracking_number = options.SkipMode.null,
+            .internal_token = serde.SkipMode.always,
+            .tracking_number = serde.SkipMode.null,
         },
         .flatten = &[_][]const u8{"metadata"},
     };

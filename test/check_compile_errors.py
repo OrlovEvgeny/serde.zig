@@ -15,7 +15,8 @@ for fixture, expected in (("flatten_collision.zig", "Ambiguous serde field name"
                           ("unrestricted_method_errors.zig", "returned errors exceed the declared Error set"),
                           ("wrong_owned_string.zig", "deserializeStringOwned: expected an error union with payload []u8"),
                           ("undeclared_owned_string_error.zig", "deserializeStringOwned: returned error Undeclared is missing from Error"),
-                          ("missing_replay.zig", "union replay requires serde_protocol.checkpoint")):
+                          ("missing_replay.zig", "union replay requires serde_protocol.checkpoint"),
+                          ("duplicate_serde_options.zig", "declares both serde_options and legacy serde")):
     result = subprocess.run([
         "zig", "build-exe", "-fno-emit-bin", "--dep", "serde",
         f"-Mroot={root / 'test' / 'compile_errors' / fixture}",
