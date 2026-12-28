@@ -46,7 +46,10 @@ pub const Value = union(enum) {
 pub const Table = compat.StringArrayHashMap(Value);
 
 pub fn parse(allocator: Allocator, input: []const u8) ParseError!Table {
+    var metadata = std.heap.ArenaAllocator.init(allocator);
+    defer metadata.deinit();
     var p = Parser{
+        .metadata = metadata.allocator(),
         .input = input,
         .pos = 0,
         .allocator = allocator,
@@ -58,6 +61,29 @@ const Parser = struct {
     input: []const u8,
     pos: usize,
     allocator: Allocator,
+
+    metadata: Allocator,
+    section: usize = 0,
+
+    // The public value tree deliberately does not distinguish an inline table
+    // from a named table, or an ordinary array from an array of tables.
+    // Keep that distinction only while parsing. Keys borrow the owned strings
+    // in the value tree; nodes live in a separate arena, so growing either
+    // a table or an array of tables cannot invalidate their identity.
+    const Origin = enum { implicit, explicit, dotted, array };
+    const Scope = struct {
+        origin: Origin = .implicit,
+        section: usize = 0,
+        children: compat.StringHashMapUnmanaged(*Scope) = .empty,
+    };
+    const Cursor = struct { table: *Table, scope: *Scope };
+
+    fn addScope(self: *Parser, parent: *Scope, key: []const u8, origin: Origin) ParseError!*Scope {
+        const scope = try self.metadata.create(Scope);
+        scope.* = .{ .origin = origin, .section = self.section };
+        try parent.children.put(self.metadata, key, scope);
+        return scope;
+    }
 
     fn getOrPutOwned(self: *Parser, table: *Table, key: []const u8) ParseError!Table.GetOrPutResult {
         const copy = try self.allocator.dupe(u8, key);
@@ -74,84 +100,29 @@ const Parser = struct {
         var root: Table = .empty;
         errdefer freeTable(self.allocator, &root);
 
+        var root_scope: Scope = .{};
+        const top: Cursor = .{ .table = &root, .scope = &root_scope };
+        var current = top;
         while (self.pos < self.input.len) {
             self.skipWhitespaceAndNewlines();
             if (self.pos >= self.input.len) break;
 
-            const c = self.input[self.pos];
-            if (c == '#') {
-                self.skipComment();
-                continue;
+            switch (self.input[self.pos]) {
+                '#' => self.skipComment(),
+                '[' => {
+                    self.section += 1;
+                    current = try self.parseHeader(top);
+                },
+                else => try self.parseKeyValue(current, false),
             }
-            if (c == '[') {
-                if (self.pos + 1 < self.input.len and self.input[self.pos + 1] == '[') {
-                    try self.parseArrayOfTables(&root);
-                } else {
-                    try self.parseTableHeader(&root);
-                }
-                continue;
-            }
-            // Key-value pair at current table level.
-            try self.parseKeyValue(&root);
         }
-
         return root;
     }
 
-    fn parseTableHeader(self: *Parser, root: *Table) ParseError!void {
-        self.pos += 1; // skip '['
-        self.skipWhitespace();
-        const path = try self.parseDottedKey();
-        defer {
-            for (path) |segment| self.allocator.free(segment);
-            self.allocator.free(path);
-        }
-        self.skipWhitespace();
-        if (self.pos >= self.input.len or self.input[self.pos] != ']')
-            return error.UnexpectedToken;
+    fn parseHeader(self: *Parser, root: Cursor) ParseError!Cursor {
         self.pos += 1;
-        self.skipWhitespace();
-        self.skipOptionalComment();
-        self.expectNewlineOrEof();
-
-        // Navigate/create the path.
-        var target = root;
-        for (path, 0..) |segment, i| {
-            if (i == path.len - 1) {
-                // Last segment: create or get the table.
-                const gop = try self.getOrPutOwned(target, segment);
-                if (gop.found_existing) {
-                    if (gop.value_ptr.* != .table) return error.DuplicateKey;
-                } else {
-                    gop.value_ptr.* = .{ .table = .empty };
-                }
-                target = &gop.value_ptr.table;
-            } else {
-                const gop = try self.getOrPutOwned(target, segment);
-                if (!gop.found_existing) {
-                    gop.value_ptr.* = .{ .table = .empty };
-                }
-                if (gop.value_ptr.* != .table) return error.DuplicateKey;
-                target = &gop.value_ptr.table;
-            }
-        }
-
-        // Parse key-value pairs into the target table.
-        while (self.pos < self.input.len) {
-            self.skipWhitespaceAndNewlines();
-            if (self.pos >= self.input.len) break;
-            const c = self.input[self.pos];
-            if (c == '[') break;
-            if (c == '#') {
-                self.skipComment();
-                continue;
-            }
-            try self.parseKeyValue(target);
-        }
-    }
-
-    fn parseArrayOfTables(self: *Parser, root: *Table) ParseError!void {
-        self.pos += 2; // skip '[['
+        const is_array = self.pos < self.input.len and self.input[self.pos] == '[';
+        if (is_array) self.pos += 1;
         self.skipWhitespace();
         const path = try self.parseDottedKey();
         defer {
@@ -159,100 +130,86 @@ const Parser = struct {
             self.allocator.free(path);
         }
         self.skipWhitespace();
-        if (self.pos + 1 >= self.input.len or self.input[self.pos] != ']' or self.input[self.pos + 1] != ']')
-            return error.UnexpectedToken;
-        self.pos += 2;
+        const close: []const u8 = if (is_array) "]]" else "]";
+        if (!std.mem.startsWith(u8, self.input[self.pos..], close)) return error.UnexpectedToken;
+        self.pos += close.len;
         self.skipWhitespace();
         self.skipOptionalComment();
         self.expectNewlineOrEof();
 
-        // Navigate to parent, create array entry.
-        var target = root;
-        for (path, 0..) |segment, i| {
-            if (i == path.len - 1) {
-                // Last segment: append a new table to the array.
-                const gop = try self.getOrPutOwned(target, segment);
-                if (!gop.found_existing) {
-                    gop.value_ptr.* = .{ .array = &.{} };
-                }
-                if (gop.value_ptr.* != .array) return error.DuplicateKey;
-
-                // Append a new table to the array.
-                var new_table: Table = .empty;
-                errdefer freeTable(self.allocator, &new_table);
-
-                // Parse key-value pairs into the new table.
-                while (self.pos < self.input.len) {
-                    self.skipWhitespaceAndNewlines();
-                    if (self.pos >= self.input.len) break;
-                    const ch = self.input[self.pos];
-                    if (ch == '[') break;
-                    if (ch == '#') {
-                        self.skipComment();
-                        continue;
-                    }
-                    try self.parseKeyValue(&new_table);
-                }
-
-                const old = gop.value_ptr.array;
-                const new_arr = self.allocator.alloc(Value, old.len + 1) catch return error.OutOfMemory;
-                @memcpy(new_arr[0..old.len], old);
-                new_arr[old.len] = .{ .table = new_table };
-                if (old.len > 0) self.allocator.free(old);
-                gop.value_ptr.* = .{ .array = new_arr };
+        var parent = root;
+        for (path[0 .. path.len - 1]) |key| parent = try self.descend(parent, key, false);
+        const key = path[path.len - 1];
+        const gop = try self.getOrPutOwned(parent.table, key);
+        const origin: Origin = if (is_array) .array else .explicit;
+        const scope = if (gop.found_existing) blk: {
+            const scope = parent.scope.children.get(key) orelse return error.DuplicateKey;
+            if (is_array) {
+                if (scope.origin != .array) return error.DuplicateKey;
+                // Child declarations now refer to the new last element.
+                scope.children.clearRetainingCapacity();
             } else {
-                const gop = try self.getOrPutOwned(target, segment);
-                if (!gop.found_existing) {
-                    gop.value_ptr.* = .{ .table = .empty };
-                }
-                switch (gop.value_ptr.*) {
-                    .table => {
-                        target = &gop.value_ptr.table;
-                    },
-                    .array => |arr| {
-                        // Navigate into the last element of the array.
-                        if (arr.len == 0) return error.UnexpectedToken;
-                        const mut_arr: []Value = @constCast(arr);
-                        const last = &mut_arr[arr.len - 1];
-                        if (last.* != .table) return error.DuplicateKey;
-                        target = &last.table;
-                    },
-                    else => return error.DuplicateKey,
-                }
+                if (scope.origin != .implicit) return error.DuplicateKey;
+                scope.origin = .explicit;
             }
-        }
+            break :blk scope;
+        } else blk: {
+            gop.value_ptr.* = if (is_array) .{ .array = &.{} } else .{ .table = .empty };
+            break :blk try self.addScope(parent.scope, gop.key_ptr.*, origin);
+        };
+
+        if (!is_array) return .{ .table = &gop.value_ptr.table, .scope = scope };
+        const old = gop.value_ptr.array;
+        const rows = try self.allocator.alloc(Value, old.len + 1);
+        @memcpy(rows[0..old.len], old);
+        rows[old.len] = .{ .table = .empty };
+        self.allocator.free(old);
+        gop.value_ptr.* = .{ .array = rows };
+        return .{ .table = &rows[rows.len - 1].table, .scope = scope };
     }
 
-    fn parseKeyValue(self: *Parser, table: *Table) ParseError!void {
+    fn descend(self: *Parser, parent: Cursor, key: []const u8, dotted: bool) ParseError!Cursor {
+        const gop = try self.getOrPutOwned(parent.table, key);
+        if (!gop.found_existing) {
+            gop.value_ptr.* = .{ .table = .empty };
+            const scope = try self.addScope(parent.scope, gop.key_ptr.*, if (dotted) .dotted else .implicit);
+            return .{ .table = &gop.value_ptr.table, .scope = scope };
+        }
+        // Values assigned with '=' never create a mutable namespace, even
+        // when they happen to have table or array type.
+        const scope = parent.scope.children.get(key) orelse return error.DuplicateKey;
+        if (dotted) {
+            if (scope.origin != .implicit and !(scope.origin == .dotted and scope.section == self.section))
+                return error.DuplicateKey;
+            scope.origin = .dotted;
+            scope.section = self.section;
+        } else if (scope.origin == .array) {
+            const rows = @constCast(gop.value_ptr.array);
+            return .{ .table = &rows[rows.len - 1].table, .scope = scope };
+        }
+        return .{ .table = &gop.value_ptr.table, .scope = scope };
+    }
+
+    fn parseKeyValue(self: *Parser, table: Cursor, in_line: bool) ParseError!void {
         const path = try self.parseDottedKey();
         defer {
             for (path) |seg| self.allocator.free(seg);
             self.allocator.free(path);
         }
         self.skipWhitespace();
-        if (self.pos >= self.input.len or self.input[self.pos] != '=')
-            return error.UnexpectedToken;
+        if (self.pos >= self.input.len or self.input[self.pos] != '=') return error.UnexpectedToken;
         self.pos += 1;
         self.skipWhitespace();
         const value = try self.parseValue();
         errdefer value.deinit(self.allocator);
-        self.skipWhitespace();
-        self.skipOptionalComment();
-        self.expectNewlineOrEof();
-
-        // Navigate dotted key path, creating intermediate tables.
-        var target = table;
-        for (path[0 .. path.len - 1]) |segment| {
-            const gop = try self.getOrPutOwned(target, segment);
-            if (!gop.found_existing) {
-                gop.value_ptr.* = .{ .table = .empty };
-            }
-            if (gop.value_ptr.* != .table) return error.DuplicateKey;
-            target = &gop.value_ptr.table;
+        if (!in_line) {
+            self.skipWhitespace();
+            self.skipOptionalComment();
+            self.expectNewlineOrEof();
         }
-
-        const final_key = path[path.len - 1];
-        const gop = try self.getOrPutOwned(target, final_key);
+        var target = table;
+        for (path[0 .. path.len - 1]) |key| target = try self.descend(target, key, true);
+        const gop = try self.getOrPutOwned(target.table, path[path.len - 1]);
         if (gop.found_existing) return error.DuplicateKey;
         gop.value_ptr.* = value;
     }
@@ -622,6 +579,7 @@ const Parser = struct {
         self.pos += 1; // skip '{'
         var table: Table = .empty;
         errdefer freeTable(self.allocator, &table);
+        var scope: Scope = .{};
 
         self.skipWhitespace();
         if (self.pos < self.input.len and self.input[self.pos] == '}') {
@@ -631,7 +589,7 @@ const Parser = struct {
 
         while (true) {
             self.skipWhitespace();
-            try self.parseInlineKeyValue(&table);
+            try self.parseKeyValue(.{ .table = &table, .scope = &scope }, true);
             self.skipWhitespace();
             if (self.pos >= self.input.len) return error.UnexpectedEof;
             if (self.input[self.pos] == ',') {
@@ -646,36 +604,6 @@ const Parser = struct {
         }
 
         return .{ .table = table };
-    }
-
-    fn parseInlineKeyValue(self: *Parser, table: *Table) ParseError!void {
-        const path = try self.parseDottedKey();
-        defer {
-            for (path) |seg| self.allocator.free(seg);
-            self.allocator.free(path);
-        }
-        self.skipWhitespace();
-        if (self.pos >= self.input.len or self.input[self.pos] != '=')
-            return error.UnexpectedToken;
-        self.pos += 1;
-        self.skipWhitespace();
-        const value = try self.parseValue();
-        errdefer value.deinit(self.allocator);
-
-        var target = table;
-        for (path[0 .. path.len - 1]) |segment| {
-            const gop = try self.getOrPutOwned(target, segment);
-            if (!gop.found_existing) {
-                gop.value_ptr.* = .{ .table = .empty };
-            }
-            if (gop.value_ptr.* != .table) return error.DuplicateKey;
-            target = &gop.value_ptr.table;
-        }
-
-        const final_key = path[path.len - 1];
-        const gop = try self.getOrPutOwned(target, final_key);
-        if (gop.found_existing) return error.DuplicateKey;
-        gop.value_ptr.* = value;
     }
 
     // Whitespace and comment helpers.
@@ -1079,4 +1007,69 @@ test "numeric values preserve signs, boundaries and base-specific digit separato
     try testing.expectEqual(-std.math.inf(f64), f[4].float);
     try testing.expect(std.math.isNan(f[5].float));
     try testing.expectEqual(@as(i64, 1), t.get("z").?.integer);
+}
+
+test "table declarations cannot redefine dotted keys or extend assigned values" {
+    const invalid = [_][]const u8{
+        "[a]\n[a]",
+        "[a.b]\n[a]\n[a]",
+        "a.b = 1\n[a]",
+        "a = {}\n[a.b]",
+        "a = [{x=1}]\n[[a]]",
+        "a = [{x=1}]\n[a.b]",
+        "a = []\n[[a.b]]",
+        "a = {}\na.b = 1",
+        "a = {b = {}, b.c = 1}",
+        "[a.b.c]\n[a]\nb.c.x = 1",
+        "[[a]]\n[a.b]\n[a.b]",
+        "[a]\n[[a]]",
+        "[[a]]\n[a]",
+    };
+    for (invalid) |source| {
+        try testing.expectError(error.DuplicateKey, parse(testing.allocator, source));
+    }
+}
+
+fn checkTableScopes(allocator: Allocator) !void {
+    var table = try parse(allocator,
+        \\[a.b]
+        \\x = 1
+        \\[a]
+        \\pair.left = 2
+        \\pair.right = 3
+        \\quoted = { "b.c" = 4, b.c = 5, b.d = 6 }
+        \\[[a.rows]]
+        \\[[a.rows.items]]
+        \\[a.rows.items.meta]
+        \\id = 7
+        \\[[a.rows.items]]
+        \\[a.rows.items.meta]
+        \\id = 8
+        \\[[a.rows]]
+        \\[[a.rows.items]]
+        \\[a.rows.items.meta]
+        \\id = 9
+    );
+    defer freeTable(allocator, &table);
+    const a = table.get("a").?.table;
+    try expectInt(a.get("b").?.table, "x", 1);
+    try expectInt(a.get("pair").?.table, "left", 2);
+    try expectInt(a.get("pair").?.table, "right", 3);
+    const quoted = a.get("quoted").?.table;
+    try expectInt(quoted, "b.c", 4);
+    try expectInt(quoted.get("b").?.table, "c", 5);
+    try expectInt(quoted.get("b").?.table, "d", 6);
+    const rows = a.get("rows").?.array;
+    try testing.expectEqual(@as(usize, 2), rows.len);
+    const first = rows[0].table.get("items").?.array;
+    const second = rows[1].table.get("items").?.array;
+    try testing.expectEqual(@as(usize, 2), first.len);
+    try testing.expectEqual(@as(usize, 1), second.len);
+    try expectInt(first[0].table.get("meta").?.table, "id", 7);
+    try expectInt(first[1].table.get("meta").?.table, "id", 8);
+    try expectInt(second[0].table.get("meta").?.table, "id", 9);
+}
+
+test "table provenance follows each array element and releases scratch state" {
+    try testing.checkAllAllocationFailures(testing.allocator, checkTableScopes, .{});
 }
