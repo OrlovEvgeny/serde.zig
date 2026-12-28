@@ -323,10 +323,10 @@ test "cross-format roundtrip: integer-keyed map field" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    var ids = std.AutoHashMap(u32, i32).init(a);
-    try ids.put(0, 1);
-    try ids.put(7, -9);
-    try ids.put(std.math.maxInt(u32), 2);
+    var ids = serde.compat.initMap(std.AutoHashMap(u32, i32), a);
+    try serde.compat.putMap(&ids, a, 0, 1);
+    try serde.compat.putMap(&ids, a, 7, -9);
+    try serde.compat.putMap(&ids, a, std.math.maxInt(u32), 2);
 
     inline for (.{ serde.json, serde.toon, serde.yaml, serde.toml, serde.etf }) |format| {
         const bytes = try format.toSlice(a, Doc{ .ids = ids });

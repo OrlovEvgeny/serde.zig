@@ -785,12 +785,12 @@ test "roundtrip empty map" {
 }
 
 test "roundtrip integer-keyed map" {
-    var map = std.AutoHashMap(i64, []const u8).init(testing.allocator);
-    defer map.deinit();
-    try map.put(std.math.minInt(i64), "min");
-    try map.put(-1, "minus one");
-    try map.put(0, "zero");
-    try map.put(std.math.maxInt(i64), "max");
+    var map = compat.initMap(std.AutoHashMap(i64, []const u8), testing.allocator);
+    defer compat.deinitMap(&map, testing.allocator);
+    try compat.putMap(&map, testing.allocator, std.math.minInt(i64), "min");
+    try compat.putMap(&map, testing.allocator, -1, "minus one");
+    try compat.putMap(&map, testing.allocator, 0, "zero");
+    try compat.putMap(&map, testing.allocator, std.math.maxInt(i64), "max");
 
     const bytes = try toSlice(testing.allocator, map);
     defer testing.allocator.free(bytes);
@@ -806,9 +806,9 @@ test "roundtrip integer-keyed map" {
 }
 
 test "roundtrip map with u64 max key" {
-    var map = std.AutoHashMap(u64, u8).init(testing.allocator);
-    defer map.deinit();
-    try map.put(std.math.maxInt(u64), 1);
+    var map = compat.initMap(std.AutoHashMap(u64, u8), testing.allocator);
+    defer compat.deinitMap(&map, testing.allocator);
+    try compat.putMap(&map, testing.allocator, std.math.maxInt(u64), 1);
 
     const bytes = try toSlice(testing.allocator, map);
     defer testing.allocator.free(bytes);
@@ -820,10 +820,10 @@ test "roundtrip map with u64 max key" {
 }
 
 test "integer-keyed map output is valid JSON" {
-    var map = std.AutoHashMap(i32, i32).init(testing.allocator);
-    defer map.deinit();
-    try map.put(-5, 1);
-    try map.put(7, 2);
+    var map = compat.initMap(std.AutoHashMap(i32, i32), testing.allocator);
+    defer compat.deinitMap(&map, testing.allocator);
+    try compat.putMap(&map, testing.allocator, -5, 1);
+    try compat.putMap(&map, testing.allocator, 7, 2);
 
     const bytes = try toSlice(testing.allocator, map);
     defer testing.allocator.free(bytes);
@@ -841,10 +841,10 @@ test "roundtrip struct with integer-keyed map field" {
         name: []const u8,
         counts: std.AutoHashMap(u32, u32),
     };
-    var counts = std.AutoHashMap(u32, u32).init(testing.allocator);
-    defer counts.deinit();
-    try counts.put(101, 3);
-    try counts.put(202, 0);
+    var counts = compat.initMap(std.AutoHashMap(u32, u32), testing.allocator);
+    defer compat.deinitMap(&counts, testing.allocator);
+    try compat.putMap(&counts, testing.allocator, 101, 3);
+    try compat.putMap(&counts, testing.allocator, 202, 0);
 
     const bytes = try toSlice(testing.allocator, Inventory{ .name = "shelf", .counts = counts });
     defer testing.allocator.free(bytes);
@@ -856,6 +856,23 @@ test "roundtrip struct with integer-keyed map field" {
     try testing.expectEqual(@as(u32, 2), result.counts.count());
     try testing.expectEqual(@as(?u32, 3), result.counts.get(101));
     try testing.expectEqual(@as(?u32, 0), result.counts.get(202));
+}
+
+test "OOB: integer map keys retain explicit string adapter" {
+    const Adapter = struct {
+        pub fn serialize(value: u32, s: anytype) @TypeOf(s.*).Error!void {
+            var buf: [16]u8 = undefined;
+            const label = std.fmt.bufPrint(&buf, "id:{d}", .{value}) catch unreachable;
+            try s.serializeString(label);
+        }
+    };
+    var ids = compat.initMap(std.AutoHashMap(u32, u32), testing.allocator);
+    defer compat.deinitMap(&ids, testing.allocator);
+    try compat.putMap(&ids, testing.allocator, 7, 42);
+
+    const bytes = try toSliceWithMap(testing.allocator, ids, .{.{ u32, Adapter }});
+    defer testing.allocator.free(bytes);
+    try testing.expectEqualStrings("{\"id:7\":\"id:42\"}", bytes);
 }
 
 test "integer key that overflows the key type is rejected" {

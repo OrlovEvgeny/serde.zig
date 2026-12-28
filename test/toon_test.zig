@@ -321,9 +321,9 @@ test "toon number and string edge cases" {
 }
 
 test "toon encode and decode integer-keyed map" {
-    var map = std.AutoHashMap(u32, i32).init(testing.allocator);
-    defer map.deinit();
-    try map.put(7, -9);
+    var map = serde.compat.initMap(std.AutoHashMap(u32, i32), testing.allocator);
+    defer serde.compat.deinitMap(&map, testing.allocator);
+    try serde.compat.putMap(&map, testing.allocator, 7, -9);
 
     const bytes = try serde.toon.toSlice(testing.allocator, map);
     defer testing.allocator.free(bytes);
@@ -340,9 +340,9 @@ test "toon encode and decode struct with integer-keyed map field" {
         name: []const u8,
         ids: std.AutoHashMap(u32, i32),
     };
-    var ids = std.AutoHashMap(u32, i32).init(testing.allocator);
-    defer ids.deinit();
-    try ids.put(7, -9);
+    var ids = serde.compat.initMap(std.AutoHashMap(u32, i32), testing.allocator);
+    defer serde.compat.deinitMap(&ids, testing.allocator);
+    try serde.compat.putMap(&ids, testing.allocator, 7, -9);
 
     const bytes = try serde.toon.toSlice(testing.allocator, Doc{ .name = "x", .ids = ids });
     defer testing.allocator.free(bytes);
