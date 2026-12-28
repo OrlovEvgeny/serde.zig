@@ -16,6 +16,15 @@ pub const DeserializeError = error{
     WrongType,
     TrailingData,
     WithFailed,
+    MaxDepthExceeded,
+};
+
+pub const Options = struct {
+    /// Maximum nesting of typed maps and arrays, including tagged-union maps.
+    /// Unknown values are skipped iteratively without recursive stack use.
+    /// Lower the limit for small stacks or types with large stack frames.
+    /// Raise it only for trusted input and adequate stack space.
+    max_depth: usize = 256,
 };
 
 pub const Deserializer = struct {
@@ -29,15 +38,36 @@ pub const Deserializer = struct {
         pub fn restore(self: *Deserializer, saved: Deserializer) void {
             self.* = saved;
         }
+        pub fn fatalReplayError(_: *Deserializer, err: anyerror) bool {
+            return err == error.MaxDepthExceeded;
+        }
     };
 
     input: []const u8,
     pos: usize = 0,
+    options: Options = .{},
+    depth: usize = 0,
 
     pub const Error = DeserializeError;
 
     pub fn init(input: []const u8) Deserializer {
-        return .{ .input = input };
+        return initWith(input, .{});
+    }
+
+    pub fn initWith(input: []const u8, options: Options) Deserializer {
+        return .{ .input = input, .options = options };
+    }
+
+    fn checkDepth(self: *const Deserializer) Error!void {
+        if (self.depth >= self.options.max_depth) return error.MaxDepthExceeded;
+    }
+
+    // Only the recursive descent needs to hold depth. A map/seq access can
+    // finish early or return an error without leaving the parent one deeper.
+    fn nested(self: *Deserializer, comptime T: type, allocator: Allocator) Error!T {
+        self.depth += 1;
+        defer self.depth -= 1;
+        return core_deserialize.deserialize(T, allocator, self, .{});
     }
 
     pub fn deserializeBool(self: *Deserializer) Error!bool {
@@ -156,6 +186,8 @@ pub const Deserializer = struct {
         const map_tag = try self.readByte();
         const map_len = readMapLen(map_tag, self) catch return error.WrongType;
         if (map_len != 1) return error.WrongType;
+        try self.checkDepth();
+        if (map_len > (self.input.len - self.pos) / 2) return error.UnexpectedEof;
 
         const key_tag = try self.readByte();
         const key_len = readStrLen(key_tag, self) catch return error.WrongType;
@@ -168,7 +200,7 @@ pub const Deserializer = struct {
                     if (nil_tag != 0xc0) return error.WrongType;
                     return @unionInit(T, field.name, {});
                 } else {
-                    const payload = try core_deserialize.deserialize(field.type, allocator, self, .{});
+                    const payload = try self.nested(field.type, allocator);
                     return @unionInit(T, field.name, payload);
                 }
             }
@@ -179,6 +211,9 @@ pub const Deserializer = struct {
     pub fn deserializeStruct(self: *Deserializer, comptime _: type) Error!MapAccess {
         const tag = try self.readByte();
         const len = readMapLen(tag, self) catch return error.WrongType;
+        try self.checkDepth();
+        // Every key and value consumes at least one byte.
+        if (len > (self.input.len - self.pos) / 2) return error.UnexpectedEof;
         return .{ .parent = self, .remaining = len };
     }
 
@@ -190,6 +225,7 @@ pub const Deserializer = struct {
 
         const tag = try self.readByte();
         const len = readArrayLen(tag, self) catch return error.WrongType;
+        try self.checkDepth();
 
         if (len > self.input.len - self.pos) return error.UnexpectedEof;
         const items = allocator.alloc(Child, len) catch return error.OutOfMemory;
@@ -202,7 +238,7 @@ pub const Deserializer = struct {
         }
 
         for (items) |*item| {
-            item.* = try core_deserialize.deserialize(Child, allocator, self, .{});
+            item.* = try self.nested(Child, allocator);
             initialized += 1;
         }
 
@@ -212,6 +248,9 @@ pub const Deserializer = struct {
     pub fn deserializeSeqAccess(self: *Deserializer) Error!SeqAccess {
         const tag = try self.readByte();
         const len = readArrayLen(tag, self) catch return error.WrongType;
+        try self.checkDepth();
+        // Reject impossible hints before the generic core reserves a slice.
+        if (len > self.input.len - self.pos) return error.UnexpectedEof;
         return .{ .parent = self, .remaining = len };
     }
 
@@ -280,7 +319,7 @@ pub const MapAccess = struct {
 
     pub fn nextValue(self: *MapAccess, comptime T: type, allocator: Allocator) Error!T {
         self.remaining -= 1;
-        return core_deserialize.deserialize(T, allocator, self.parent, .{});
+        return self.parent.nested(T, allocator);
     }
 
     pub fn skipValue(self: *MapAccess) Error!void {
@@ -311,7 +350,7 @@ pub const SeqAccess = struct {
     pub fn nextElement(self: *SeqAccess, comptime T: type, allocator: Allocator) Error!?T {
         if (self.remaining == 0) return null;
         self.remaining -= 1;
-        const val = try core_deserialize.deserialize(T, allocator, self.parent, .{});
+        const val = try self.parent.nested(T, allocator);
         return val;
     }
 };
@@ -491,6 +530,7 @@ fn errorFromAny(err: anyerror) DeserializeError {
         error.UnexpectedEof => error.UnexpectedEof,
         error.OutOfMemory => error.OutOfMemory,
         error.WithFailed => error.WithFailed,
+        error.MaxDepthExceeded => error.MaxDepthExceeded,
         else => error.WrongType,
     };
 }
@@ -757,4 +797,11 @@ test "skip extension rejects truncation and oversized ext32" {
     try testing.expectError(error.UnexpectedEof, oversized.skipValue());
     var reserved = Deserializer.init(&.{0xc1});
     try testing.expectError(error.UnexpectedTag, reserved.skipValue());
+}
+
+test "direct seq depth unwinds after a child error" {
+    const T = struct { a: u8 };
+    var d = Deserializer.initWith(&.{ 0x91, 0x81, 0xa1, 'a', 1 }, .{ .max_depth = 1 });
+    try testing.expectError(error.MaxDepthExceeded, d.deserializeSeq([]T, testing.allocator));
+    try testing.expectEqual(@as(usize, 0), d.depth);
 }

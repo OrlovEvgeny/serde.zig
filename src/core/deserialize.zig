@@ -588,6 +588,7 @@ fn deserializeUnionUntaggedSchema(
                 return @unionInit(T, field.name, {});
             } else |err| {
                 if (err == error.OutOfMemory) return deserializer.raiseError(error.OutOfMemory);
+                if (protocol.fatalReplayError(deserializer, err)) return err;
                 protocol.restore(deserializer, saved);
             }
         } else {
@@ -595,6 +596,7 @@ fn deserializeUnionUntaggedSchema(
                 return @unionInit(T, field.name, payload);
             } else |err| {
                 if (err == error.OutOfMemory) return deserializer.raiseError(error.OutOfMemory);
+                if (protocol.fatalReplayError(deserializer, err)) return err;
                 protocol.restore(deserializer, saved);
             }
         }

@@ -5,6 +5,8 @@
 //! Integer map keys are decoded as decimal text before conversion to the target
 //! key type. In a string-keyed map, wire keys 7 and "7" denote the same entry;
 //! as with other duplicate map keys, the last value wins.
+//! Typed map/array nesting is limited to 256 by default. Use
+//! `fromSliceWith` for trusted input requiring a different limit.
 
 const std = @import("std");
 const compat = @import("compat");
@@ -15,6 +17,7 @@ const core_deserialize = @import("../../core/deserialize.zig");
 
 pub const Serializer = serializer_mod.Serializer;
 pub const Deserializer = deserializer_mod.Deserializer;
+pub const DeserializeOptions = deserializer_mod.Options;
 
 /// Serialize a value to a MessagePack byte slice. Caller owns the returned memory.
 pub fn toSlice(allocator: std.mem.Allocator, value: anytype) ![]u8 {
@@ -65,7 +68,12 @@ pub fn toWriterSchema(allocator: std.mem.Allocator, writer: *compat.Io.Writer, v
 
 /// Deserialize a value of type T from a MessagePack byte slice with an external schema.
 pub fn fromSliceSchema(comptime T: type, allocator: std.mem.Allocator, input: []const u8, comptime schema: anytype) !T {
-    var deser = Deserializer.init(input);
+    return fromSliceWithSchema(T, allocator, input, .{}, schema);
+}
+
+/// Deserialize with explicit depth options and an external schema.
+pub fn fromSliceWithSchema(comptime T: type, allocator: std.mem.Allocator, input: []const u8, options: DeserializeOptions, comptime schema: anytype) !T {
+    var deser = Deserializer.initWith(input, options);
     const result = try core_deserialize.deserializeSchema(T, allocator, &deser, schema, .{});
     errdefer core_deserialize.freeAllocatedSchema(T, result, allocator, schema);
     if (deser.pos != deser.input.len) return error.TrailingData;
@@ -82,7 +90,12 @@ pub fn fromReaderSchema(comptime T: type, allocator: std.mem.Allocator, reader: 
 /// Deserialize a value of type T from a MessagePack byte slice.
 /// Allocates copies of all strings and slices. Use an ArenaAllocator for easy cleanup.
 pub fn fromSlice(comptime T: type, allocator: std.mem.Allocator, input: []const u8) !T {
-    var deser = Deserializer.init(input);
+    return fromSliceWith(T, allocator, input, .{});
+}
+
+/// Deserialize with explicit depth options.
+pub fn fromSliceWith(comptime T: type, allocator: std.mem.Allocator, input: []const u8, options: DeserializeOptions) !T {
+    var deser = Deserializer.initWith(input, options);
     const result = try core_deserialize.deserialize(T, allocator, &deser, .{});
     errdefer core_deserialize.freeAllocated(T, result, allocator);
     if (deser.pos != deser.input.len) return error.TrailingData;
@@ -1159,4 +1172,161 @@ test "skip unknown extensions before known fields" {
 
     // Skipping extensions is not the same as deserializing them as a typed value.
     try testing.expectError(error.WrongType, fromSlice(u8, testing.allocator, &.{ 0xd4, 1, 0 }));
+}
+
+test "impossible sized arrays and maps fail before allocation" {
+    var backing: [128]u8 = undefined;
+    var fixed = std.heap.FixedBufferAllocator.init(&backing);
+    const array_inputs = [_][]const u8{
+        &.{0x91},
+        &.{ 0xdc, 0x40, 0x00 },
+        &.{ 0xdd, 0x00, 0x01, 0x00, 0x00 },
+        &.{ 0xdd, 0xff, 0xff, 0xff, 0xff, 0x01 },
+    };
+    for (array_inputs) |input| {
+        try testing.expectError(error.UnexpectedEof, fromSlice([]u32, fixed.allocator(), input));
+    }
+    const Record = struct { a: u32 };
+    const map_inputs = [_][]const u8{
+        &.{ 0x81, 0xa0 },
+        &.{ 0xde, 0x00, 0x01 },
+        &.{ 0xdf, 0xff, 0xff, 0xff, 0xff },
+    };
+    for (map_inputs) |input| {
+        try testing.expectError(error.UnexpectedEof, fromSlice(Record, fixed.allocator(), input));
+    }
+    // Minimum legal one-byte elements and key/value tags remain valid.
+    const ints = try fromSlice([]u32, testing.allocator, &.{ 0x92, 0, 1 });
+    defer testing.allocator.free(ints);
+    try testing.expectEqualSlices(u32, &.{ 0, 1 }, ints);
+    try testing.expectEqual(@as(u32, 1), (try fromSlice(Record, testing.allocator, &.{ 0x81, 0xa1, 'a', 1 })).a);
+}
+
+test "typed recursive map depth default and explicit override" {
+    const Node = struct { name: []const u8, next: ?*@This() };
+    const prefix = [_]u8{ 0x82, 0xa4, 'n', 'a', 'm', 'e', 0xa1, 'x', 0xa4, 'n', 'e', 'x', 't' };
+    const depth = 300;
+    const input = try testing.allocator.alloc(u8, prefix.len * depth + 1);
+    defer testing.allocator.free(input);
+    for (0..depth) |i| @memcpy(input[i * prefix.len ..][0..prefix.len], &prefix);
+    input[input.len - 1] = 0xc0;
+
+    // Include allocated sibling fields before the recursive branch; the test
+    // allocator detects missing cleanup when the depth limit unwinds.
+    try testing.expectError(error.MaxDepthExceeded, fromSlice(Node, testing.allocator, input));
+
+    const boundary = try testing.allocator.dupe(u8, input[0 .. prefix.len * 256 + 1]);
+    defer testing.allocator.free(boundary);
+    boundary[boundary.len - 1] = 0xc0;
+    const valid = try fromSlice(Node, testing.allocator, boundary);
+    defer core_deserialize.freeAllocated(Node, valid, testing.allocator);
+
+    var root = try fromSliceWith(Node, testing.allocator, input, .{ .max_depth = 300 });
+    defer core_deserialize.freeAllocated(Node, root, testing.allocator);
+    var count: usize = 1;
+    var node = &root;
+    while (node.next) |next| {
+        try testing.expectEqualStrings("x", node.name);
+        count += 1;
+        node = next;
+    }
+    try testing.expectEqual(@as(usize, depth), count);
+    try testing.expectError(error.MaxDepthExceeded, fromSliceWith(Node, testing.allocator, input, .{ .max_depth = 299 }));
+}
+
+test "typed arrays and sibling containers honor nesting depth" {
+    const Tree = struct { c: []const @This() };
+    // Two maps and two arrays, including terminal empty array.
+    const wire = [_]u8{ 0x81, 0xa1, 'c', 0x91, 0x81, 0xa1, 'c', 0x90 };
+    try testing.expectError(error.MaxDepthExceeded, fromSliceWith(Tree, testing.allocator, &wire, .{ .max_depth = 3 }));
+    const good = try fromSliceWith(Tree, testing.allocator, &wire, .{ .max_depth = 4 });
+    defer core_deserialize.freeAllocated(Tree, good, testing.allocator);
+    try testing.expectEqual(@as(usize, 1), good.c.len);
+    try testing.expectEqual(@as(usize, 0), good.c[0].c.len);
+
+    const siblings = [_]u8{ 0x92, 0x91, 1, 0x91, 2 };
+    const arr = try fromSliceWith([][]u32, testing.allocator, &siblings, .{ .max_depth = 2 });
+    defer core_deserialize.freeAllocated([][]u32, arr, testing.allocator);
+    try testing.expectEqual(@as(u32, 2), arr[1][0]);
+    try testing.expectEqual(@as(u32, 1), try fromSliceWith(u32, testing.allocator, &.{1}, .{ .max_depth = 0 }));
+    try testing.expectError(error.MaxDepthExceeded, fromSliceWith([]u32, testing.allocator, &.{0x90}, .{ .max_depth = 0 }));
+}
+
+test "typed external and untagged union depth errors propagate" {
+    const Node = union(enum) { next: *@This(), done: void };
+    const wire = [_]u8{ 0x81, 0xa4, 'n', 'e', 'x', 't', 0x81, 0xa4, 'n', 'e', 'x', 't', 0xa4, 'd', 'o', 'n', 'e' };
+    try testing.expectError(error.MaxDepthExceeded, fromSliceWith(Node, testing.allocator, &wire, .{ .max_depth = 1 }));
+    const good = try fromSliceWith(Node, testing.allocator, &wire, .{ .max_depth = 2 });
+    defer core_deserialize.freeAllocated(Node, good, testing.allocator);
+
+    const Untagged = union(enum) {
+        branch: Branch,
+        fallback: struct {},
+        const Parent = @This();
+        const Branch = struct { next: ?*Parent };
+        pub const serde = .{ .tag = @import("../../core/options.zig").UnionTag.untagged };
+    };
+    const nested = [_]u8{ 0x81, 0xa4, 'n', 'e', 'x', 't', 0x81, 0xa4, 'n', 'e', 'x', 't', 0xc0 };
+    // The fallback could otherwise silently skip the recursive field.
+    try testing.expectError(error.MaxDepthExceeded, fromSliceWith(Untagged, testing.allocator, &nested, .{ .max_depth = 1 }));
+    const parsed = try fromSliceWith(Untagged, testing.allocator, &nested, .{ .max_depth = 2 });
+    defer core_deserialize.freeAllocated(Untagged, parsed, testing.allocator);
+    try testing.expect(parsed == .branch);
+}
+
+test "unknown nested values remain iteratively skippable" {
+    // Limit typed traversal to the outer map, not the skipped unknown array.
+    const Record = struct { id: u8 };
+    const wire = [_]u8{ 0x82, 0xa1, 'x', 0x91, 0x91, 0x91, 0, 0xa2, 'i', 'd', 7 };
+    const parsed = try fromSliceWithSchema(Record, testing.allocator, &wire, .{ .max_depth = 1 }, {});
+    try testing.expectEqual(@as(u8, 7), parsed.id);
+}
+
+test "internal and adjacent union replay obeys typed depth" {
+    const opts = @import("../../core/options.zig");
+    const Internal = union(enum) {
+        branch: Branch,
+        done: void,
+        const Parent = @This();
+        const Branch = struct { next: ?*Parent };
+        pub const serde = .{ .tag = opts.UnionTag.internal, .tag_field = "t" };
+    };
+    const internal_wire = [_]u8{ 0x82, 0xa1, 't', 0xa6, 'b', 'r', 'a', 'n', 'c', 'h', 0xa4, 'n', 'e', 'x', 't', 0x81, 0xa1, 't', 0xa4, 'd', 'o', 'n', 'e' };
+    try testing.expectError(error.MaxDepthExceeded, fromSliceWith(Internal, testing.allocator, &internal_wire, .{ .max_depth = 1 }));
+    const i = try fromSliceWith(Internal, testing.allocator, &internal_wire, .{ .max_depth = 2 });
+    defer core_deserialize.freeAllocated(Internal, i, testing.allocator);
+    try testing.expect(i == .branch);
+    try testing.expect(i.branch.next.?.* == .done);
+
+    const Adjacent = union(enum) {
+        next: *@This(),
+        done: void,
+        pub const serde = .{ .tag = opts.UnionTag.adjacent, .tag_field = "t", .content_field = "c" };
+    };
+    const adjacent_wire = [_]u8{ 0x82, 0xa1, 't', 0xa4, 'n', 'e', 'x', 't', 0xa1, 'c', 0x81, 0xa1, 't', 0xa4, 'd', 'o', 'n', 'e' };
+    try testing.expectError(error.MaxDepthExceeded, fromSliceWith(Adjacent, testing.allocator, &adjacent_wire, .{ .max_depth = 1 }));
+    const a = try fromSliceWith(Adjacent, testing.allocator, &adjacent_wire, .{ .max_depth = 2 });
+    defer core_deserialize.freeAllocated(Adjacent, a, testing.allocator);
+    try testing.expect(a == .next);
+    try testing.expect(a.next.* == .done);
+}
+
+fn decodeRecursiveAllocationPaths(allocator: std.mem.Allocator) !void {
+    const Node = struct { name: []const u8, next: ?*@This() };
+    const prefix = [_]u8{ 0x82, 0xa4, 'n', 'a', 'm', 'e', 0xa1, 'x', 0xa4, 'n', 'e', 'x', 't' };
+    const wire = prefix ++ prefix ++ [_]u8{0xc0};
+
+    const good = try fromSliceWith(Node, allocator, &wire, .{ .max_depth = 2 });
+    defer core_deserialize.freeAllocated(Node, good, allocator);
+    if (fromSliceWith(Node, allocator, &wire, .{ .max_depth = 1 })) |unexpected| {
+        core_deserialize.freeAllocated(Node, unexpected, allocator);
+        return error.TestUnexpectedResult;
+    } else |err| switch (err) {
+        error.MaxDepthExceeded => {},
+        else => return err,
+    }
+}
+
+test "depth error and recursive result survive allocation failure injection" {
+    try testing.checkAllAllocationFailures(testing.allocator, decodeRecursiveAllocationPaths, .{});
 }
