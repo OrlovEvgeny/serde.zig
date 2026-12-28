@@ -21,6 +21,33 @@ and custom hooks can still allocate. Never pass a borrowed result to the ordinar
 owning `freeAllocated` helper; use an arena for its allocated containers and keep
 the input alive. Borrowing is not a general lifetime checker.
 
+## Reading JSON from a reader or file
+
+Use `std.Io.Reader` on Zig 0.16 and later. On Zig 0.15.2, use `std.io.Reader`
+instead. For a memory-backed reader:
+
+```zig
+const Point = struct { x: i32, y: i32 };
+var arena = std.heap.ArenaAllocator.init(allocator);
+defer arena.deinit();
+const a = arena.allocator();
+
+var reader: std.Io.Reader = .fixed("{\"x\":1,\"y\":2}");
+const point = try serde.json.fromReader(Point, a, &reader);
+// point.x == 1, point.y == 2
+```
+
+If `point.json` contains the same JSON, read it directly by path:
+
+```zig
+const point_from_file = try serde.json.fromFilePath(Point, a, "point.json");
+```
+
+These convenience helpers buffer the input (up to 10 MiB) before parsing;
+they are not incremental JSON decoders. Use a caller-owned arena to release
+any allocated output together. The returned values do not borrow the temporary
+input buffer.
+
 ## JSON diagnostics
 
 ```zig
