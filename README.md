@@ -366,6 +366,28 @@ const csv_bytes = try serde.csv.toSlice(allocator, records);
 // Bob,25,false
 ```
 
+Set a delimiter for semicolon-separated files, or use `tsv_dialect` for tabs.
+The CSV quoting rules still apply: a quoted cell can contain the delimiter,
+doubled quotes, or a newline. This example uses a caller-owned arena for all
+allocated rows, strings, and serialized bytes.
+
+```zig
+const Row = struct { name: []const u8, note: []const u8 };
+var arena = std.heap.ArenaAllocator.init(allocator);
+defer arena.deinit();
+const a = arena.allocator();
+
+const dialect = serde.csv.Dialect{ .delimiter = ';' };
+const input = "name;note\nAlice;\"a;b\"\nBob;\"said \"\"hi\"\"\nnext\"\n";
+const rows = try serde.csv.fromSliceWith([]const Row, a, input, dialect);
+// rows[0].note == "a;b"
+// rows[1].note == "said \"hi\"\nnext"
+
+const tsv = try serde.csv.toSliceWith(a, rows, serde.csv.tsv_dialect);
+const decoded = try serde.csv.fromSliceWith([]const Row, a, tsv, serde.csv.tsv_dialect);
+// decoded contains the same two rows.
+```
+
 ### TOML
 
 ```zig
