@@ -34,8 +34,8 @@ mise -E zig17 run ci
 mise -E zig18 run ci
 ```
 
-`mise.toml` defaults to Zig 0.17.0. The `zig15`, `zig16`, `zig17`, and `zig18`
-environments select Zig 0.15.2, 0.16.0, 0.17.0, and Zig master/0.18-dev explicitly.
+`mise.toml` defaults to Zig 0.17.1. The `zig15`, `zig16`, `zig17`, and `zig18`
+environments select Zig 0.15.2, 0.16.0, 0.17.1, and Zig master/0.18-dev explicitly.
 
 ## Code Style
 

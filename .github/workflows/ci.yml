@@ -14,8 +14,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-15, windows-latest]
-        zig: ["0.15.2", "0.16.0", "0.17.0", "master"]
+        # macOS runs separately so hosted runner availability cannot block PRs.
+        os: [ubuntu-latest, windows-latest]
+        zig: ["0.15.2", "0.16.0", "0.17.1", "master"]
     steps:
       - uses: actions/checkout@v4
 
@@ -53,7 +54,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        zig: ["0.15.2", "0.16.0", "0.17.0", "master"]
+        zig: ["0.15.2", "0.16.0", "0.17.1", "master"]
     steps:
       - uses: actions/checkout@v4
 
@@ -67,37 +68,61 @@ jobs:
         with:
           version: ${{ matrix.zig }}
 
+      - name: Test baseline failure classification
+        if: matrix.zig == 'master'
+        run: python3 -m unittest discover -s bench -p test_classify_base_failure.py
+
       - name: Prepare benchmark baseline
         shell: bash
         run: |
           baseline="benchmark-baseline-${{ matrix.zig }}.json"
-          if [ "${{ github.event_name }}" = "pull_request" ] && [ -d serde-base ]; then
-            if (cd serde-base && zig build -l | grep -q '^  bench'); then
-              python3 bench/prepare_baseline.py serde-base
-              # Older build.zig reads bench arguments from `zig build bench -- ...`
-              # instead of -Dbench-* build options; detect which style the base
-              # branch supports before invoking it.
-              if (cd serde-base && zig build -h | grep -q 'bench-out'); then
-                (cd serde-base && zig build bench -Dbench-format=json -Dbench-compare-std-json -Dbench-out="../$baseline")
-              else
-                (cd serde-base && zig build bench -- --format json --compare std_json --out "../$baseline")
-              fi
-            else
-              printf '{"schema_version":3,"allocator":"smp","results":[]}\n' > "$baseline"
-            fi
-          else
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
             cp bench/baseline.json "$baseline"
+            exit 0
+          fi
+          python3 bench/prepare_baseline.py serde-base
+          help=$(cd serde-base && zig build -h)
+          if grep -q 'bench-out' <<< "$help"; then
+            args=(-Dbench-format=json -Dbench-compare-std-json "-Dbench-out=../$baseline")
+          else
+            args=(-- --format json --compare std_json --out "../$baseline")
+          fi
+          if (cd serde-base && zig build bench "${args[@]}") >baseline-build.log 2>&1; then
+            jq -e '.results | length > 0' "$baseline" >/dev/null
+          else
+            cat baseline-build.log >&2
+            python3 bench/classify_base_failure.py "${{ matrix.zig }}" "$(zig version)" \
+              "$(git -C serde-base rev-parse HEAD)" baseline-build.log > benchmark-base-status.json
+            echo "::warning::Base revision does not compile with $(zig version); reporting head timings without a comparison."
           fi
 
       - name: Run benchmarks
-        run: zig build bench -Dbench-format=json -Dbench-compare-std-json -Dbench-baseline=benchmark-baseline-${{ matrix.zig }}.json -Dbench-out=benchmark-results-${{ matrix.zig }}.json
+        shell: bash
+        run: |
+          baseline="benchmark-baseline-${{ matrix.zig }}.json"
+          file="benchmark-results-${{ matrix.zig }}.json"
+          args=()
+          if [ ! -f benchmark-base-status.json ]; then
+            args+=("-Dbench-baseline=$baseline")
+          fi
+          zig build bench -Dbench-format=json -Dbench-compare-std-json "${args[@]}" "-Dbench-out=$file"
+          jq -e '.results | length > 0' "$file" >/dev/null
+          # With a live baseline and the same harness every candidate case must match.
+          if [ "${{ github.event_name }}" = "pull_request" ] && [ ! -f benchmark-base-status.json ]; then
+            jq -e 'all(.results[]; has("regression_percent"))' "$file" >/dev/null
+          fi
 
       - name: Benchmark summary
         shell: bash
         run: |
           file="benchmark-results-${{ matrix.zig }}.json"
           echo "### serde.zig benchmarks (${{ matrix.zig }})" >> "$GITHUB_STEP_SUMMARY"
-          if grep -q '"regression_over_threshold":true' "$file"; then
+          if [ -f benchmark-base-status.json ]; then
+            echo "Head timings only. The base revision does not compile with this nightly:" >> "$GITHUB_STEP_SUMMARY"
+            jq -r '.diagnostics[] | "- `" + . + "`"' benchmark-base-status.json >> "$GITHUB_STEP_SUMMARY"
+          elif ! jq -e 'any(.results[]; has("regression_percent"))' "$file" >/dev/null; then
+            echo "Head timings only; no comparable timings in the configured baseline." >> "$GITHUB_STEP_SUMMARY"
+          elif grep -q '"regression_over_threshold":true' "$file"; then
             echo "" >> "$GITHUB_STEP_SUMMARY"
             echo "Potential >10% regressions in key cases:" >> "$GITHUB_STEP_SUMMARY"
             grep -o '"id":"[^"]*"[^}]*"regression_percent":[^,}]*[^}]*"regression_over_threshold":true' "$file" \
@@ -114,6 +139,7 @@ jobs:
           path: |
             benchmark-baseline-${{ matrix.zig }}.json
             benchmark-results-${{ matrix.zig }}.json
+            benchmark-base-status.json
 
   etf-interop:
     name: ETF / OTP 29 interop
@@ -123,7 +149,7 @@ jobs:
 
       - uses: mlugg/setup-zig@v2
         with:
-          version: 0.17.0
+          version: 0.17.1
 
       - uses: erlef/setup-beam@v1
         with:
@@ -148,7 +174,7 @@ jobs:
 
       - uses: mlugg/setup-zig@v2
         with:
-          version: 0.17.0
+          version: 0.17.1
 
       - name: Build docs
         run: zig build docs

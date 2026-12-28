@@ -29,11 +29,11 @@ pub fn main() !void {
     // but the source file remains in memory for the duration of this import.
     var stream = try serde.csv.streamingDeserializer([]const Employee, allocator, input);
     defer stream.deinit();
-    var departments = std.StringHashMap(Totals).init(allocator);
+    var departments: serde.compat.StringHashMapUnmanaged(Totals) = .empty;
     defer {
         var it = departments.iterator();
         while (it.next()) |entry| allocator.free(entry.key_ptr.*);
-        departments.deinit();
+        departments.deinit(allocator);
     }
     var count: u64 = 0;
     while (try stream.next()) |employee| {
@@ -44,7 +44,7 @@ pub fn main() !void {
             // Aggregate keys must outlive the current row.
             const name = try allocator.dupe(u8, employee.department);
             errdefer allocator.free(name);
-            try departments.put(name, .{});
+            try departments.put(allocator, name, .{});
         }
         const totals = departments.getPtr(employee.department).?;
         totals.headcount = try std.math.add(u64, totals.headcount, 1);
