@@ -9,6 +9,7 @@ pub fn leaves(comptime T: type, comptime schema: anytype, comptime dir: opts.Dir
 
 fn expand(comptime T: type, comptime schema: anytype, comptime dir: opts.Direction, comptime path: []const []const u8, comptime Root: type, comptime root_schema: anytype) []const type {
     @setEvalBranchQuota(100_000);
+    _ = opts.hasSerdeOptions(T);
     var result: []const type = &.{};
     for (reflect.structFields(T)) |f| {
         const next = path ++ &[_][]const u8{f.name};
