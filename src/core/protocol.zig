@@ -42,3 +42,12 @@ pub fn missingField(access: anytype, name: []const u8) void {
     if (@hasDecl(A, "serde_protocol") and @hasDecl(A.serde_protocol, "missingField"))
         A.serde_protocol.missingField(access, name);
 }
+
+// Optional fatal errors from a speculative union branch must not trigger
+// another replay of the same input (for example a backend recursion limit).
+pub fn fatalReplayError(d: anytype, err: anyerror) bool {
+    const D = Backend(@TypeOf(d));
+    if (@hasDecl(D, "serde_protocol") and @hasDecl(D.serde_protocol, "fatalReplayError"))
+        return D.serde_protocol.fatalReplayError(d, err);
+    return false;
+}
