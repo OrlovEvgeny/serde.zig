@@ -26,7 +26,7 @@ and error diagnostics.
 ## Run
 
 Use a supported Zig toolchain from the repository root. The repository defaults
-to Zig 0.17.0; see the [compatibility table](../README.md#installation).
+to Zig 0.17.1; see the [compatibility table](../README.md#installation).
 
 ```sh
 zig build example-basic-json

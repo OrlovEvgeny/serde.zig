@@ -10,7 +10,7 @@ pub fn StreamingDeserializer(comptime T: type) type {
     return struct {
         reader: *compat.Io.Reader,
         allocator: Allocator,
-        buf: std.ArrayListUnmanaged(u8) = .empty,
+        buf: std.ArrayList(u8) = .empty,
 
         const Self = @This();
 
