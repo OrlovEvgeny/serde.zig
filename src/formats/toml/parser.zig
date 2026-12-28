@@ -498,134 +498,74 @@ const Parser = struct {
         for (cases) |case| {
             if (remaining.len >= case.prefix.len and std.mem.eql(u8, remaining[0..case.prefix.len], case.prefix)) {
                 self.pos += case.prefix.len;
+                try self.endNumber();
                 return .{ .float = case.val };
             }
         }
         return error.UnexpectedToken;
     }
 
+    fn eat(self: *Parser, c: u8) bool {
+        if (self.pos == self.input.len or self.input[self.pos] != c) return false;
+        self.pos += 1;
+        return true;
+    }
+
+    fn digits(self: *Parser, base: u8) ParseError!void {
+        while (true) {
+            if (self.pos == self.input.len) return error.InvalidNumber;
+            if (!isDigit(self.input[self.pos], base)) return error.InvalidNumber;
+            self.pos += 1;
+            if (self.eat('_')) continue; // An underscore must be followed by another digit.
+            if (self.pos == self.input.len or !isDigit(self.input[self.pos], base)) return;
+        }
+    }
+
+    fn isDigit(c: u8, base: u8) bool {
+        _ = std.fmt.charToDigit(c, base) catch return false;
+        return true;
+    }
+
+    fn endNumber(self: *Parser) ParseError!void {
+        if (self.pos < self.input.len) switch (self.input[self.pos]) {
+            ' ', '\t', '\r', '\n', '#', ',', ']', '}' => {},
+            else => return error.InvalidNumber,
+        };
+    }
+
     fn parseNumber(self: *Parser) ParseError!Value {
         const start = self.pos;
-        var has_sign = false;
-
-        // Optional sign.
-        if (self.pos < self.input.len and (self.input[self.pos] == '+' or self.input[self.pos] == '-')) {
-            has_sign = true;
-            self.pos += 1;
-        }
-
-        if (self.pos >= self.input.len) return error.UnexpectedEof;
-
-        // Check for 0x, 0o, 0b prefixed integers.
-        if (self.input[self.pos] == '0' and self.pos + 1 < self.input.len) {
-            const prefix = self.input[self.pos + 1];
-            if (prefix == 'x' or prefix == 'o' or prefix == 'b') {
-                self.pos += 2;
-                const base: u8 = switch (prefix) {
-                    'x' => 16,
-                    'o' => 8,
-                    'b' => 2,
-                    else => unreachable,
-                };
-                return self.parseBaseInteger(start, base);
-            }
-        }
-
-        // Scan digits.
-        var is_float = false;
-        while (self.pos < self.input.len) {
-            const c = self.input[self.pos];
-            if ((c >= '0' and c <= '9') or c == '_') {
-                self.pos += 1;
-            } else if (c == '.' or c == 'e' or c == 'E') {
-                is_float = true;
-                self.pos += 1;
-                // After 'e'/'E' there might be a sign.
-                if ((c == 'e' or c == 'E') and self.pos < self.input.len and (self.input[self.pos] == '+' or self.input[self.pos] == '-')) {
-                    self.pos += 1;
-                }
-            } else {
-                break;
-            }
-        }
-
-        const raw = self.input[start..self.pos];
-        if (is_float) {
-            return self.parseFloatFromRaw(raw);
-        }
-        return self.parseIntFromRaw(raw, has_sign);
-    }
-
-    fn parseBaseInteger(self: *Parser, start: usize, base: u8) ParseError!Value {
-        while (self.pos < self.input.len) {
-            const c = self.input[self.pos];
-            const valid = switch (base) {
-                16 => (c >= '0' and c <= '9') or (c >= 'a' and c <= 'f') or (c >= 'A' and c <= 'F') or c == '_',
-                8 => (c >= '0' and c <= '7') or c == '_',
-                2 => c == '0' or c == '1' or c == '_',
-                else => false,
+        const signed = self.eat('+') or self.eat('-');
+        const whole = self.pos;
+        if (self.input.len - whole >= 2 and self.input[whole] == '0') {
+            const base: u8 = switch (self.input[whole + 1]) {
+                'b' => 2,
+                'o' => 8,
+                'x' => 16,
+                else => 0,
             };
-            if (valid) {
-                self.pos += 1;
-            } else {
-                break;
+            if (base != 0) {
+                if (signed) return error.InvalidNumber;
+                self.pos += 2;
+                try self.digits(base);
+                try self.endNumber();
+                return .{ .integer = std.fmt.parseInt(i64, self.input[whole + 2 .. self.pos], base) catch return error.InvalidNumber };
             }
         }
+
+        try self.digits(10);
+        if (self.input[whole] == '0' and self.pos - whole > 1) return error.InvalidNumber;
+        const fraction = self.eat('.');
+        if (fraction) try self.digits(10);
+        const exponent = self.eat('e') or self.eat('E');
+        if (exponent) {
+            _ = self.eat('+') or self.eat('-');
+            try self.digits(10);
+        }
+        try self.endNumber();
         const raw = self.input[start..self.pos];
-        // Strip sign and prefix (e.g., "+0x"), then underscores.
-        var stripped: [256]u8 = undefined;
-        var slen: usize = 0;
-        // Find where digits start (skip optional sign and "0x"/"0o"/"0b").
-        var digit_start: usize = 0;
-        if (raw.len > 0 and (raw[0] == '+' or raw[0] == '-')) digit_start = 1;
-        digit_start += 2; // skip "0x"/"0o"/"0b"
-        const is_negative = raw.len > 0 and raw[0] == '-';
-
-        for (raw[digit_start..]) |c| {
-            if (c != '_') {
-                if (slen >= stripped.len) return error.InvalidNumber;
-                stripped[slen] = c;
-                slen += 1;
-            }
-        }
-        if (slen == 0) return error.InvalidNumber;
-
-        const val = std.fmt.parseInt(i64, stripped[0..slen], base) catch return error.InvalidNumber;
-        return .{ .integer = if (is_negative) -val else val };
-    }
-
-    fn parseIntFromRaw(self: *Parser, raw: []const u8, has_sign: bool) ParseError!Value {
-        _ = has_sign;
-        // Strip underscores.
-        var stripped: [256]u8 = undefined;
-        var slen: usize = 0;
-        for (raw) |c| {
-            if (c != '_') {
-                if (slen >= stripped.len) return error.InvalidNumber;
-                stripped[slen] = c;
-                slen += 1;
-            }
-        }
-        if (slen == 0) return error.InvalidNumber;
-        _ = self;
-        const val = std.fmt.parseInt(i64, stripped[0..slen], 10) catch return error.InvalidNumber;
-        return .{ .integer = val };
-    }
-
-    fn parseFloatFromRaw(self: *Parser, raw: []const u8) ParseError!Value {
-        var stripped: [256]u8 = undefined;
-        var slen: usize = 0;
-        for (raw) |c| {
-            if (c != '_') {
-                if (slen >= stripped.len) return error.InvalidNumber;
-                stripped[slen] = c;
-                slen += 1;
-            }
-        }
-        if (slen == 0) return error.InvalidNumber;
-        _ = self;
-        const val = std.fmt.parseFloat(f64, stripped[0..slen]) catch return error.InvalidNumber;
-        return .{ .float = val };
+        if (fraction or exponent) return .{ .float = std.fmt.parseFloat(f64, raw) catch return error.InvalidNumber };
+        return .{ .integer = std.fmt.parseInt(i64, raw, 10) catch return error.InvalidNumber };
     }
 
     fn parseInlineArray(self: *Parser) ParseError!Value {
@@ -1107,4 +1047,36 @@ test "unicode escape above the scalar range is rejected, not truncated" {
     const t = try parse(arena.allocator(), "a = \"\\U0001F600\"\nb = \"\\u00e9\"\n");
     try testing.expectEqualStrings("\u{1F600}", t.get("a").?.string);
     try testing.expectEqualStrings("\u{00e9}", t.get("b").?.string);
+}
+
+test "numeric syntax rejects malformed tokens before converting their values" {
+    for ([_][]const u8{
+        "1.e2",    "1e__23",              ".12345",               "123_",               "01",   "+01",  "-0_1",   "-0x1",
+        "+0o7",    "+0b1",                "0x_1",                 "0x1_",               "1_.0", "1._0", "0b1__0", "1e+_1",
+        "1.",      "1e",                  "1e-",                  "0x",                 "0b2",  "0o8",  "0x1g",   "1foo=2",
+        "+infx=1", "9223372036854775808", "-9223372036854775809", "0x8000000000000000",
+    }) |literal| {
+        var buf: [64]u8 = undefined;
+        const input = try std.fmt.bufPrint(&buf, "x={s}", .{literal});
+        try testing.expectError(error.InvalidNumber, parse(testing.allocator, input));
+    }
+}
+
+test "numeric values preserve signs, boundaries and base-specific digit separators" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const t = try parse(arena.allocator(), "i=[+9_223_372_036_854_775_807,-9223372036854775808,-0,0b10_01,0o7_0,0xF_f]\n" ++
+        "f=[-0.0,1.0_5E+0_2,2e-2,inf,-inf,+nan]\nz=0x" ++ "0000_0000_0001 # valid integer\n");
+    const i = t.get("i").?.array;
+    for ([_]i64{ std.math.maxInt(i64), std.math.minInt(i64), 0, 9, 56, 255 }, i) |want, value| {
+        try testing.expectEqual(want, value.integer);
+    }
+    const f = t.get("f").?.array;
+    try testing.expectEqual(@as(u64, 1) << 63, @as(u64, @bitCast(f[0].float)));
+    try testing.expectEqual(@as(f64, 105), f[1].float);
+    try testing.expectEqual(@as(f64, 0.02), f[2].float);
+    try testing.expectEqual(std.math.inf(f64), f[3].float);
+    try testing.expectEqual(-std.math.inf(f64), f[4].float);
+    try testing.expect(std.math.isNan(f[5].float));
+    try testing.expectEqual(@as(i64, 1), t.get("z").?.integer);
 }
