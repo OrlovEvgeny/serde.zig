@@ -229,7 +229,7 @@ pub const Deserializer = struct {
     }
 
     fn readSlice(self: *Deserializer, len: usize) Error![]const u8 {
-        if (self.pos + len > self.input.len) return error.UnexpectedEof;
+        if (len > self.input.len - self.pos) return error.UnexpectedEof;
         const s = self.input[self.pos..][0..len];
         self.pos += len;
         return s;
@@ -428,6 +428,13 @@ fn readIntValue(d: *Deserializer, tag: u8) DeserializeError!i64 {
 // Skip a single msgpack value by tag. Containers add their children to a
 // pending count instead of recursing, keeping deeply nested unknown values off
 // the call stack.
+// An extension carries a signed type byte followed by exactly len opaque bytes.
+// Read separately to avoid computing len + 1 for an ext32 length on 32-bit targets.
+fn skipExtension(d: *Deserializer, len: usize) DeserializeError!void {
+    _ = try d.readByte();
+    _ = try d.readSlice(len);
+}
+
 fn skipByTag(d: *Deserializer, first_tag: u8) DeserializeError!void {
     var remaining: usize = 1;
     var tag = first_tag;
@@ -444,6 +451,14 @@ fn skipByTag(d: *Deserializer, first_tag: u8) DeserializeError!void {
             0xc4 => _ = try d.readSlice(try d.readByte()),
             0xc5 => _ = try d.readSlice(try d.readBE(u16)),
             0xc6 => _ = try d.readSlice(try d.readBE(u32)),
+            0xc7 => try skipExtension(d, try d.readByte()),
+            0xc8 => try skipExtension(d, try d.readBE(u16)),
+            0xc9 => try skipExtension(d, try d.readBE(u32)),
+            0xd4 => try skipExtension(d, 1),
+            0xd5 => try skipExtension(d, 2),
+            0xd6 => try skipExtension(d, 4),
+            0xd7 => try skipExtension(d, 8),
+            0xd8 => try skipExtension(d, 16),
             0xd9, 0xda, 0xdb => _ = try d.readSlice(try readStrLen(tag, d)),
             0xdc, 0xdd => remaining +|= try readArrayLen(tag, d),
             0xde, 0xdf => {
@@ -715,4 +730,31 @@ test "integer map key outside the key type is rejected" {
         var d = Deserializer.init(input);
         try testing.expectError(error.WrongType, core_deserialize.deserialize(std.AutoHashMap(u8, u8), testing.allocator, &d, .{}));
     }
+}
+
+test "skip extension rejects truncation and oversized ext32" {
+    const fixtures = [_][]const u8{
+        &.{ 0xc7, 0, 1 },
+        &.{ 0xc7, 2, 1, 0xc1, 0xc1 },
+        &.{ 0xc8, 0, 2, 1, 0xc1, 0xc1 },
+        &.{ 0xc9, 0, 0, 0, 2, 1, 0xc1, 0xc1 },
+        &.{ 0xd4, 1, 0xc1 },
+        &.{ 0xd5, 1, 0xc1, 0xc1 },
+        &.{ 0xd6, 0xff, 0, 0, 0, 42 },
+        &.{ 0xd7, 0xff, 0, 0, 0, 0, 0, 0, 0, 42 },
+        &.{ 0xd8, 1, 0xc1, 0xc1, 0xc1, 0xc1, 0xc1, 0xc1, 0xc1, 0xc1, 0xc1, 0xc1, 0xc1, 0xc1, 0xc1, 0xc1, 0xc1, 0xc1 },
+    };
+    for (fixtures) |fixture| {
+        var complete = Deserializer.init(fixture);
+        try complete.skipValue();
+        try testing.expectEqual(fixture.len, complete.pos);
+        for (0..fixture.len) |end| {
+            var truncated = Deserializer.init(fixture[0..end]);
+            try testing.expectError(error.UnexpectedEof, truncated.skipValue());
+        }
+    }
+    var oversized = Deserializer.init(&.{ 0xc9, 0xff, 0xff, 0xff, 0xff, 1 });
+    try testing.expectError(error.UnexpectedEof, oversized.skipValue());
+    var reserved = Deserializer.init(&.{0xc1});
+    try testing.expectError(error.UnexpectedTag, reserved.skipValue());
 }
