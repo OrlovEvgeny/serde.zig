@@ -9,7 +9,9 @@ const compat = serde.compat;
 const OutputFormat = enum { text, json };
 const Mode = enum { cold, warm, cpu };
 var msgpack_input: []const u8 = undefined;
-var prepared_map: std.StringHashMap(u32) = undefined;
+// The same harness runs against the PR base, which may predate serde's map helpers.
+const FixtureMap = if (@hasDecl(std, "StringHashMapUnmanaged")) std.StringHashMapUnmanaged(u32) else std.StringHashMap(u32);
+var prepared_map: FixtureMap = .empty;
 var cpu_arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
 
 const Flat = struct {
@@ -406,12 +408,11 @@ pub fn main() !void {
 
     msgpack_input = try serde.msgpack.toSlice(gpa, nested_value);
     defer gpa.free(msgpack_input);
-    prepared_map = compat.initMap(std.StringHashMap(u32), gpa);
-    defer compat.deinitMap(&prepared_map, gpa);
-    try compat.putMap(&prepared_map, gpa, "alpha", 1);
-    try compat.putMap(&prepared_map, gpa, "bravo", 2);
-    try compat.putMap(&prepared_map, gpa, "charlie", 3);
-    try compat.putMap(&prepared_map, gpa, "delta", 4);
+    defer prepared_map.deinit(gpa);
+    try prepared_map.put(gpa, "alpha", 1);
+    try prepared_map.put(gpa, "bravo", 2);
+    try prepared_map.put(gpa, "charlie", 3);
+    try prepared_map.put(gpa, "delta", 4);
     defer cpu_arena.deinit();
     try runAll(gpa, &results);
     if (options.baseline.len != 0) try applyBaseline(gpa, results.items, options.baseline, options.threshold_percent);
