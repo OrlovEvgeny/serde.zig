@@ -104,11 +104,10 @@ const Parser = struct {
         const top: Cursor = .{ .table = &root, .scope = &root_scope };
         var current = top;
         while (self.pos < self.input.len) {
-            self.skipWhitespaceAndNewlines();
+            self.skipTrivia();
             if (self.pos >= self.input.len) break;
 
             switch (self.input[self.pos]) {
-                '#' => self.skipComment(),
                 '[' => {
                     self.section += 1;
                     current = try self.parseHeader(top);
@@ -135,7 +134,7 @@ const Parser = struct {
         self.pos += close.len;
         self.skipWhitespace();
         self.skipOptionalComment();
-        self.expectNewlineOrEof();
+        try self.expectNewlineOrEof();
 
         var parent = root;
         for (path[0 .. path.len - 1]) |key| parent = try self.descend(parent, key, false);
@@ -205,7 +204,7 @@ const Parser = struct {
         if (!in_line) {
             self.skipWhitespace();
             self.skipOptionalComment();
-            self.expectNewlineOrEof();
+            try self.expectNewlineOrEof();
         }
         var target = table;
         for (path[0 .. path.len - 1]) |key| target = try self.descend(target, key, true);
@@ -227,7 +226,9 @@ const Parser = struct {
             return error.OutOfMemory;
         };
 
-        while (self.pos < self.input.len and self.input[self.pos] == '.') {
+        while (true) {
+            self.skipWhitespace();
+            if (self.pos == self.input.len or self.input[self.pos] != '.') break;
             self.pos += 1;
             self.skipWhitespace();
             const seg = try self.parseKey();
@@ -306,6 +307,7 @@ const Parser = struct {
 
         while (self.pos < self.input.len) {
             const c = self.input[self.pos];
+            if (c == '\n' or c == '\r') return error.InvalidString;
             if (c == '"') {
                 self.pos += 1;
                 return out.toOwnedSlice(self.allocator) catch return error.OutOfMemory;
@@ -325,6 +327,7 @@ const Parser = struct {
         self.pos += 1; // skip opening '
         const start = self.pos;
         while (self.pos < self.input.len) {
+            if (self.input[self.pos] == '\n' or self.input[self.pos] == '\r') return error.InvalidString;
             if (self.input[self.pos] == '\'') {
                 const result = self.allocator.dupe(u8, self.input[start..self.pos]) catch return error.OutOfMemory;
                 self.pos += 1;
@@ -533,7 +536,7 @@ const Parser = struct {
             items.deinit(self.allocator);
         }
 
-        self.skipWhitespaceAndNewlines();
+        self.skipTrivia();
         if (self.pos < self.input.len and self.input[self.pos] == ']') {
             self.pos += 1;
             const empty = items.toOwnedSlice(self.allocator) catch return error.OutOfMemory;
@@ -541,23 +544,16 @@ const Parser = struct {
         }
 
         while (true) {
-            self.skipWhitespaceAndNewlines();
-            self.skipOptionalComment();
-            self.skipWhitespaceAndNewlines();
             const val = try self.parseValue();
             items.append(self.allocator, val) catch {
                 val.deinit(self.allocator);
                 return error.OutOfMemory;
             };
-            self.skipWhitespaceAndNewlines();
-            self.skipOptionalComment();
-            self.skipWhitespaceAndNewlines();
+            self.skipTrivia();
             if (self.pos >= self.input.len) return error.UnexpectedEof;
             if (self.input[self.pos] == ',') {
                 self.pos += 1;
-                self.skipWhitespaceAndNewlines();
-                self.skipOptionalComment();
-                self.skipWhitespaceAndNewlines();
+                self.skipTrivia();
                 if (self.pos < self.input.len and self.input[self.pos] == ']') {
                     self.pos += 1;
                     break;
@@ -614,19 +610,29 @@ const Parser = struct {
         }
     }
 
-    fn skipWhitespaceAndNewlines(self: *Parser) void {
-        while (self.pos < self.input.len) {
-            const c = self.input[self.pos];
-            if (c == ' ' or c == '\t' or c == '\n' or c == '\r') {
-                self.pos += 1;
-            } else {
-                break;
-            }
+    fn eatNewline(self: *Parser) bool {
+        if (self.pos == self.input.len) return false;
+        if (self.input[self.pos] == '\n') {
+            self.pos += 1;
+            return true;
+        }
+        if (std.mem.startsWith(u8, self.input[self.pos..], "\r\n")) {
+            self.pos += 2;
+            return true;
+        }
+        return false;
+    }
+
+    fn skipTrivia(self: *Parser) void {
+        while (true) {
+            self.skipWhitespace();
+            self.skipOptionalComment();
+            if (!self.eatNewline()) return;
         }
     }
 
     fn skipComment(self: *Parser) void {
-        while (self.pos < self.input.len and self.input[self.pos] != '\n') {
+        while (self.pos < self.input.len and self.input[self.pos] != '\n' and self.input[self.pos] != '\r') {
             self.pos += 1;
         }
     }
@@ -637,11 +643,8 @@ const Parser = struct {
         }
     }
 
-    fn expectNewlineOrEof(self: *Parser) void {
-        if (self.pos < self.input.len) {
-            if (self.input[self.pos] == '\r') self.pos += 1;
-            if (self.pos < self.input.len and self.input[self.pos] == '\n') self.pos += 1;
-        }
+    fn expectNewlineOrEof(self: *Parser) ParseError!void {
+        if (self.pos != self.input.len and !self.eatNewline()) return error.UnexpectedToken;
     }
 };
 
@@ -1072,4 +1075,25 @@ fn checkTableScopes(allocator: Allocator) !void {
 
 test "table provenance follows each array element and releases scratch state" {
     try testing.checkAllAllocationFailures(testing.allocator, checkTableScopes, .{});
+}
+
+test "document statements need a line ending, including after comments" {
+    for ([_][]const u8{
+        "a=1 b=2",  "[a] b=2", "[[a]] b=2", "a=[][b]",        "[a][b]",
+        "a=1\rb=2", "\r",      "#note\r",   "a=1 #note\rb=2",
+    }) |doc| try testing.expectError(error.UnexpectedToken, parse(testing.allocator, doc));
+    for ([_][]const u8{ "\"a\nb\"=1", "['a\rb']", "a='one\ntwo'" }) |doc|
+        try testing.expectError(error.InvalidString, parse(testing.allocator, doc));
+    try testing.expectError(error.InvalidNumber, parse(testing.allocator, "a=[1,\r2]"));
+    var t = try parse(testing.allocator, "# comment\r\n[a]\r\nb = [ # first\n# second\n1, # last\r\n] # eof");
+    defer freeTable(testing.allocator, &t);
+    try testing.expectEqual(@as(i64, 1), t.get("a").?.table.get("b").?.array[0].integer);
+}
+
+test "horizontal whitespace on either side of key dots" {
+    var t = try parse(testing.allocator, "[a \t. 'b']\n c \t. d = { e \t. f = 2 }");
+    defer freeTable(testing.allocator, &t);
+    const inner = t.get("a").?.table.get("b").?.table.get("c").?.table.get("d").?.table.get("e").?.table;
+    try expectInt(inner, "f", 2);
+    try testing.expectError(error.UnexpectedToken, parse(testing.allocator, "a\n.b=1"));
 }
