@@ -565,35 +565,32 @@ const Parser = struct {
         return result;
     }
 
+    /// Consume separators between entries, or the matching closing indicator.
+    /// A comma can follow the last entry, but cannot stand for an empty entry.
+    fn nextFlowEntry(self: *Parser, close: u8, first: bool) ParseError!bool {
+        self.skipWhitespaceAndComments();
+        if (self.pos == self.input.len) return error.UnexpectedEof;
+        if (!first and self.input[self.pos] != close) {
+            if (self.input[self.pos] != ',') return error.InvalidYaml;
+            self.pos += 1;
+            self.skipWhitespaceAndComments();
+            if (self.pos == self.input.len) return error.UnexpectedEof;
+        }
+        const ch = self.input[self.pos];
+        if (ch == close) {
+            self.pos += 1;
+            return false;
+        }
+        if (ch == ',' or ch == ']' or ch == '}') return error.InvalidYaml;
+        return true;
+    }
+
     fn parseFlowMapping(self: *Parser) ParseError!Value {
         self.pos += 1; // skip '{'
-        self.skipWhitespaceAndComments();
-
         var map: Mapping = .empty;
         errdefer freeMapping(self.allocator, &map);
 
-        if (self.pos < self.input.len and self.input[self.pos] == '}') {
-            self.pos += 1;
-            return .{ .mapping = map };
-        }
-
-        while (self.pos < self.input.len) {
-            self.skipWhitespaceAndComments();
-            if (self.pos < self.input.len and self.input[self.pos] == '}') {
-                self.pos += 1;
-                break;
-            }
-
-            // Skip comma.
-            if (self.pos < self.input.len and self.input[self.pos] == ',') {
-                self.pos += 1;
-                self.skipWhitespaceAndComments();
-                if (self.pos < self.input.len and self.input[self.pos] == '}') {
-                    self.pos += 1;
-                    break;
-                }
-            }
-
+        while (try self.nextFlowEntry('}', map.count() == 0)) {
             const key = try self.parseFlowKey();
             var key_owned = true;
             defer if (key_owned) self.allocator.free(key);
@@ -626,35 +623,13 @@ const Parser = struct {
 
     fn parseFlowSequence(self: *Parser) ParseError!Value {
         self.pos += 1; // skip '['
-        self.skipWhitespaceAndComments();
-
         var items: std.ArrayList(Value) = .empty;
         errdefer {
             for (items.items) |*v| v.deinit(self.allocator);
             items.deinit(self.allocator);
         }
 
-        if (self.pos < self.input.len and self.input[self.pos] == ']') {
-            self.pos += 1;
-            return .{ .sequence = items.toOwnedSlice(self.allocator) catch return error.OutOfMemory };
-        }
-
-        while (self.pos < self.input.len) {
-            self.skipWhitespaceAndComments();
-            if (self.pos < self.input.len and self.input[self.pos] == ']') {
-                self.pos += 1;
-                break;
-            }
-            if (self.pos < self.input.len and self.input[self.pos] == ',') {
-                self.pos += 1;
-                self.skipWhitespaceAndComments();
-                if (self.pos < self.input.len and self.input[self.pos] == ']') {
-                    self.pos += 1;
-                    break;
-                }
-                continue;
-            }
-
+        while (try self.nextFlowEntry(']', items.items.len == 0)) {
             const before = self.pos;
             const val = try self.parseFlowEntry();
             // `parseFlowValue` stops without consuming anything when it meets a
@@ -1854,5 +1829,27 @@ test "a flow sequence terminates on a key this Value cannot hold" {
         "---\n[\n  [ a, [ [[b,c]]: d, e]]: 23\n]\n",
     }) |input| {
         try testing.expectError(error.InvalidYaml, parse(arena.allocator(), input));
+    }
+}
+
+test "flow collections clean up partial entries on allocation and syntax errors" {
+    const Cases = struct {
+        fn run(allocator: Allocator, input: []const u8, expected: ?ParseError) !void {
+            const value = parse(allocator, input) catch |err| {
+                if (err == error.OutOfMemory) return err;
+                try testing.expectEqual(expected.?, err);
+                return;
+            };
+            defer value.deinit(allocator);
+            try testing.expect(expected == null);
+        }
+    };
+    const inputs = .{
+        .{ "[{key: 'first', key: 'last'}, {key: 'value'},]", null },
+        .{ "[{key: 'first'}, {key: 'second'}", error.UnexpectedEof },
+        .{ "{key: ['first', 'second'], ,}", error.InvalidYaml },
+    };
+    inline for (inputs) |item| {
+        try testing.checkAllAllocationFailures(testing.allocator, Cases.run, .{ @as([]const u8, item[0]), @as(?ParseError, item[1]) });
     }
 }
