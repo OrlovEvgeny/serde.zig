@@ -56,7 +56,7 @@ pub const ParseOptions = struct {
     strict_indent: bool = false,
 };
 
-/// Parse YAML input into a Value tree.
+/// Parse exactly one YAML document. Use parseAll for a stream of documents.
 pub fn parse(allocator: Allocator, input: []const u8) ParseError!Value {
     return parseWith(allocator, input, .{});
 }
@@ -73,7 +73,11 @@ pub fn parseWith(allocator: Allocator, input: []const u8, opts: ParseOptions) Pa
         p.clearAnchors();
         p.anchors.deinit(allocator);
     }
-    return p.parseDocument();
+    const doc = try p.parseDocument();
+    errdefer doc.deinit(allocator);
+    while (try p.consumeDocumentEnd()) {}
+    if (p.pos != input.len) return error.InvalidYaml;
+    return doc;
 }
 
 /// Parse multi-document YAML input. Documents are separated by `---`
@@ -104,14 +108,7 @@ pub fn parseAllWith(allocator: Allocator, input: []const u8, opts: ParseOptions)
         p.skipWhitespaceAndComments();
         if (p.pos >= p.input.len) break;
 
-        // Skip document end marker.
-        if (p.startsWith("...")) {
-            p.pos += 3;
-            p.skipWhitespaceInline();
-            if (p.pos < p.input.len and (p.input[p.pos] == '\n' or p.input[p.pos] == '\r'))
-                p.skipLineBreak();
-            continue;
-        }
+        if (try p.consumeDocumentEnd()) continue;
 
         // YAML 1.2 §3.2.2.2: anchors are scoped to the document they appear in.
         p.clearAnchors();
@@ -132,22 +129,42 @@ const Parser = struct {
     anchors: compat.StringHashMapUnmanaged(Value) = .empty,
     options: ParseOptions = .{},
 
+    // YAML 1.2 §9.1.2: markers begin at column zero and cannot be
+    // followed by non-whitespace. In particular, "---word" is data.
+    fn atDocumentMarker(self: *Parser, marker: *const [3]u8) bool {
+        if (self.pos != 0 and !isBreak(self.input[self.pos - 1])) return false;
+        if (!self.startsWith(marker)) return false;
+        const after = self.pos + marker.len;
+        return after == self.input.len or isWhitespaceOrBreak(self.input[after]);
+    }
+
+    fn consumeDocumentEnd(self: *Parser) ParseError!bool {
+        if (!self.atDocumentMarker("...")) return false;
+        self.pos += 3;
+        self.skipWhitespaceInline();
+        if (self.pos < self.input.len and self.input[self.pos] == '#') self.skipToEndOfLine();
+        if (self.pos < self.input.len and !isBreak(self.input[self.pos])) return error.InvalidYaml;
+        self.skipWhitespaceAndComments();
+        return true;
+    }
+
     fn parseDocument(self: *Parser) ParseError!Value {
         self.skipWhitespaceAndComments();
-
-        // Skip document start marker.
-        if (self.startsWith("---")) {
+        if (self.atDocumentMarker("---")) {
             self.pos += 3;
-            self.skipWhitespaceInline();
-            if (self.pos < self.input.len and (self.input[self.pos] == '\n' or self.input[self.pos] == '\r'))
-                self.skipLineBreak();
+            self.skipWhitespaceAndComments();
         }
+        if (self.pos == self.input.len or self.atDocumentMarker("---") or self.atDocumentMarker("..."))
+            return .null_val;
 
+        const doc = try self.parseNode(self.currentIndent());
+        errdefer doc.deinit(self.allocator);
         self.skipWhitespaceAndComments();
-
-        if (self.pos >= self.input.len) return .null_val;
-
-        return self.parseNode(0);
+        // A parsed root is not necessarily a parsed document. The next
+        // non-comment token must be a document boundary or end of input.
+        if (self.pos < self.input.len and !self.atDocumentMarker("---") and !self.atDocumentMarker("..."))
+            return error.InvalidYaml;
+        return doc;
     }
 
     fn parseNode(self: *Parser, min_indent: i32) ParseError!Value {
@@ -338,16 +355,18 @@ const Parser = struct {
         var map: Mapping = .empty;
         errdefer freeMapping(self.allocator, &map);
 
+        var first = true;
         while (self.pos < self.input.len) {
             self.skipWhitespaceAndComments();
             if (self.pos >= self.input.len) break;
 
             try self.checkNoTabInIndent();
             const indent = self.currentIndent();
-            if (indent < min_indent) break;
+            if (indent != min_indent or (!first and !self.atLineContentStart())) break;
+            first = false;
 
             // Document end marker.
-            if (self.startsWith("---") or self.startsWith("...")) break;
+            if (self.atDocumentMarker("---") or self.atDocumentMarker("...")) break;
 
             // Explicit key indicator: `? key\n: value`.
             // Only the simple inline-scalar key form is supported; complex keys
@@ -359,7 +378,8 @@ const Parser = struct {
                 self.skipWhitespaceInline();
             }
 
-            // Parse key.
+            // Leave a non-key token for the enclosing parser to validate.
+            const key_start = self.pos;
             const key = try self.parseScalarKey();
             var key_owned = true;
             defer if (key_owned) self.allocator.free(key);
@@ -380,6 +400,7 @@ const Parser = struct {
             // Expect ':'.
             if (self.pos >= self.input.len or self.input[self.pos] != ':') {
                 if (is_explicit) return error.InvalidYaml;
+                self.pos = key_start;
                 break;
             }
             self.pos += 1;
@@ -393,7 +414,7 @@ const Parser = struct {
                 self.skipWhitespaceAndComments();
                 if (self.pos < self.input.len) {
                     const val_indent = self.currentIndent();
-                    if (val_indent > indent) {
+                    if (val_indent > indent or (val_indent == indent and self.isBlockSequenceIndicator())) {
                         value = try self.parseNode(val_indent);
                     } else {
                         value = .null_val;
@@ -451,13 +472,15 @@ const Parser = struct {
             items.deinit(self.allocator);
         }
 
+        var first = true;
         while (self.pos < self.input.len) {
             self.skipWhitespaceAndComments();
             if (self.pos >= self.input.len) break;
 
             try self.checkNoTabInIndent();
             const indent = self.currentIndent();
-            if (indent < min_indent) break;
+            if (indent != min_indent or (!first and !self.atLineContentStart())) break;
+            first = false;
 
             if (self.input[self.pos] != '-' or !self.isBlockSequenceIndicator()) break;
 
@@ -848,6 +871,9 @@ const Parser = struct {
         var first = true;
 
         while (self.pos < self.input.len) {
+            // An empty block scalar has no content from which to infer its
+            // indentation. A real marker still belongs to the document stream.
+            if (self.atDocumentMarker("---") or self.atDocumentMarker("...")) break;
             var line_spaces: usize = 0;
             const line_start = self.pos;
             while (self.pos < self.input.len and self.input[self.pos] == ' ') {
@@ -898,7 +924,10 @@ const Parser = struct {
             prev_was_more_indented = is_more_indented;
         }
 
-        for (0..pending_breaks) |_| out.append(self.allocator, '\n') catch return error.OutOfMemory;
+        // A scalar containing only blank lines retains them only with '+'.
+        if (!first or chomp == .keep) {
+            for (0..pending_breaks) |_| out.append(self.allocator, '\n') catch return error.OutOfMemory;
+        }
 
         var result = out.toOwnedSlice(self.allocator) catch return error.OutOfMemory;
 
@@ -1118,6 +1147,12 @@ const Parser = struct {
             return error.InvalidYaml;
     }
 
+    fn atLineContentStart(self: *Parser) bool {
+        var i = self.pos;
+        while (i > 0 and (self.input[i - 1] == ' ' or self.input[i - 1] == '\t')) i -= 1;
+        return i == 0 or isBreak(self.input[i - 1]);
+    }
+
     fn columnOf(self: *Parser, pos: usize) i32 {
         var line_start = pos;
         while (line_start > 0 and self.input[line_start - 1] != '\n' and self.input[line_start - 1] != '\r')
@@ -1232,16 +1267,18 @@ const Parser = struct {
             if (col < content_col) break;
             if (col > content_col) break; // sub-indent belongs to the previous value
 
-            if (self.startsWith("---") or self.startsWith("...")) break;
+            if (self.atDocumentMarker("---") or self.atDocumentMarker("...")) break;
             // Stop at sequence indicators at this or lesser indent.
             if (self.input[self.pos] == '-' and self.isBlockSequenceIndicator()) break;
 
+            const key_start = self.pos;
             const key = try self.parseScalarKey();
             var key_owned = true;
             defer if (key_owned) self.allocator.free(key);
             self.skipWhitespaceInline();
 
             if (self.pos >= self.input.len or self.input[self.pos] != ':') {
+                self.pos = key_start;
                 break;
             }
             self.pos += 1;
@@ -1253,7 +1290,7 @@ const Parser = struct {
                 self.skipWhitespaceAndComments();
                 if (self.pos < self.input.len) {
                     const val_indent = self.currentIndent();
-                    if (val_indent > content_col) {
+                    if (val_indent > content_col or (val_indent == content_col and self.isBlockSequenceIndicator())) {
                         value = try self.parseNode(val_indent);
                     } else {
                         value = .null_val;
@@ -1848,8 +1885,78 @@ test "flow collections clean up partial entries on allocation and syntax errors"
         .{ "[{key: 'first', key: 'last'}, {key: 'value'},]", null },
         .{ "[{key: 'first'}, {key: 'second'}", error.UnexpectedEof },
         .{ "{key: ['first', 'second'], ,}", error.InvalidYaml },
+        .{ "{key: ['first', 'second']} trailing", error.InvalidYaml },
+        .{ "{key: ['first', 'second']}\n---\nnext", error.InvalidYaml },
     };
     inline for (inputs) |item| {
         try testing.checkAllAllocationFailures(testing.allocator, Cases.run, .{ @as([]const u8, item[0]), @as(?ParseError, item[1]) });
     }
+}
+
+test "require a complete YAML document and a boundary between roots" {
+    const invalid = [_][]const u8{
+        "[1, 2] trailing", "{a: 1}\ntrailing",     "\"quoted\" extra",
+        "a: 1\nstray",     "a: 1\n  b: 2",         "a: [1] b: 2",
+        "- one\n  - two",  "- [1] - [2]",          "- name: a\n  stray",
+        "[1]\n  ---\n[2]", "[1]\n...not-a-marker", "[1]\n... trailing",
+    };
+    for (invalid) |doc| {
+        try testing.expectError(error.InvalidYaml, parse(testing.allocator, doc));
+        try testing.expectError(error.InvalidYaml, parseAll(testing.allocator, doc));
+    }
+    try testing.expectError(error.InvalidYaml, parse(testing.allocator, "---\n[1]\n---\n[2]"));
+}
+
+test "markers delimit documents, not keys, indented data, or block scalar content" {
+    const a = testing.allocator;
+    const docs = try parseAll(
+        a,
+        "---\r\n---\r\n[1, # note\r\n 2]\r\n... # done\r\n" ++
+            "---\n---word: 1\n...word: 2\n" ++
+            "---\n  ---\n---\n|-\n  ...\n  ---\n...\n" ++
+            "--- |\n\n--- >\n...\n--- [3]\n--- |+\n\n...\n",
+    );
+    defer {
+        for (docs) |*d| d.deinit(a);
+        a.free(docs);
+    }
+    try testing.expectEqual(@as(usize, 9), docs.len);
+    try testing.expect(docs[0] == .null_val);
+    try testing.expectEqual(@as(usize, 2), docs[1].sequence.len);
+    try testing.expectEqual(@as(i64, 2), docs[1].sequence[1].integer);
+    try testing.expectEqual(@as(i64, 1), docs[2].mapping.get("---word").?.integer);
+    try testing.expectEqual(@as(i64, 2), docs[2].mapping.get("...word").?.integer);
+    try testing.expectEqualStrings("---", docs[3].string);
+    try testing.expectEqualStrings("...\n---", docs[4].string);
+    try testing.expectEqualStrings("", docs[5].string);
+    try testing.expectEqualStrings("", docs[6].string);
+    try testing.expectEqual(@as(i64, 3), docs[7].sequence[0].integer);
+    try testing.expectEqualStrings("\n", docs[8].string);
+}
+
+test "indentless sequence as mapping value still belongs to the document" {
+    const doc = try parse(testing.allocator, "items:\n- a\n- b\ncount: 2\n");
+    defer doc.deinit(testing.allocator);
+    const items = doc.mapping.get("items").?.sequence;
+    try testing.expectEqual(@as(usize, 2), items.len);
+    try testing.expectEqualStrings("b", items[1].string);
+    try testing.expectEqual(@as(i64, 2), doc.mapping.get("count").?.integer);
+}
+
+test "explicit suffix permits a bare next document and empty suffixes" {
+    // YAML 1.2.2 §9.2: after an explicit suffix, the next document
+    // need not carry a start marker. Additional suffixes are not documents.
+    const a = testing.allocator;
+    const docs = try parseAll(a, "a: 1\n... # eod\n...\n# next\nb: 2\n...\n...\n");
+    defer {
+        for (docs) |*d| d.deinit(a);
+        a.free(docs);
+    }
+    try testing.expectEqual(@as(usize, 2), docs.len);
+    try testing.expectEqual(@as(i64, 1), docs[0].mapping.get("a").?.integer);
+    try testing.expectEqual(@as(i64, 2), docs[1].mapping.get("b").?.integer);
+    try testing.expectError(error.InvalidYaml, parse(a, "a: 1\n...\nb: 2"));
+    const only = try parse(a, "[1]\n...\n...\n");
+    defer only.deinit(a);
+    try testing.expectEqual(@as(i64, 1), only.sequence[0].integer);
 }

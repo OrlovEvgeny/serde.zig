@@ -1037,3 +1037,13 @@ test "managed YAML flow collections require separators and a matching close" {
     defer block.deinit();
     try testing.expectEqualSlices(i32, &.{ 1, 2 }, block.value.a);
 }
+
+test "managed decode rejects partial documents" {
+    const T = struct { values: []const i64 };
+    for ([_][]const u8{ "{values: [1]} trailing", "{values: [1]}\n---\n{values: [2]}" }) |s| {
+        try testing.expectError(error.InvalidYaml, fromSliceManaged(T, testing.allocator, s));
+    }
+    var ok = try fromSliceManaged(T, testing.allocator, "---\n{values: [1, 2]}\n... # end\n");
+    defer ok.deinit();
+    try testing.expectEqualSlices(i64, &.{ 1, 2 }, ok.value.values);
+}
