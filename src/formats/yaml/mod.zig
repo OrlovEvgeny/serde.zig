@@ -1011,3 +1011,29 @@ test "roundtrip StringHashMap struct values" {
     try testing.expectEqual(@as(i32, 10), result.data.get("a").?.val);
     try testing.expectEqual(@as(i32, 20), result.data.get("b").?.val);
 }
+
+test "managed YAML flow collections require separators and a matching close" {
+    const alloc = testing.allocator;
+    const List = []const i32;
+    const Doc = struct { a: List };
+    for ([_][]const u8{ "[", "[1, 2", "[1,", "[1, # no close" }) |input|
+        try testing.expectError(error.UnexpectedEof, fromSliceManaged(List, alloc, input));
+    for ([_][]const u8{ "[,]", "[,1]", "[1,,2]", "[1, ,]", "[1}", "[[1] [2]]" }) |input|
+        try testing.expectError(error.InvalidYaml, fromSliceManaged(List, alloc, input));
+    for ([_][]const u8{ "{", "{a: [1]", "{a: [1],", "a: [1, 2" }) |input|
+        try testing.expectError(error.UnexpectedEof, fromSliceManaged(Doc, alloc, input));
+    for ([_][]const u8{ "{,}", "{,a: [1]}", "{a: [1],,}", "{a: [1] a: [2]}", "{a: [1]]}" }) |input|
+        try testing.expectError(error.InvalidYaml, fromSliceManaged(Doc, alloc, input));
+
+    const WithNull = struct { a: []const []const u8, optional: ?i32 };
+    var valid = try fromSliceManaged(WithNull, alloc, "{a: ['x,y', \"[z]\", # comment\n ], optional: ,}");
+    defer valid.deinit();
+    try testing.expectEqual(@as(usize, 2), valid.value.a.len);
+    try testing.expectEqualStrings("x,y", valid.value.a[0]);
+    try testing.expectEqualStrings("[z]", valid.value.a[1]);
+    try testing.expectEqual(@as(?i32, null), valid.value.optional);
+
+    var block = try fromSliceManaged(Doc, alloc, "a: [1, 2,]");
+    defer block.deinit();
+    try testing.expectEqualSlices(i32, &.{ 1, 2 }, block.value.a);
+}
