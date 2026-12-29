@@ -441,7 +441,7 @@ fn writeTomlString(out: *compat.Io.Writer, value: []const u8) compat.Io.Writer.E
             '\t' => try out.writeAll("\\t"),
             0x08 => try out.writeAll("\\b"),
             0x0c => try out.writeAll("\\f"),
-            0x00...0x07, 0x0b, 0x0e...0x1f => {
+            0x00...0x07, 0x0b, 0x0e...0x1f, 0x7f => {
                 try out.writeAll("\\u00");
                 const hex = "0123456789abcdef";
                 try out.writeByte(hex[c >> 4]);
@@ -514,6 +514,13 @@ test "serialize string with escapes" {
     const s = try serializeToString(@as([]const u8, "he\"llo\n"));
     defer testing.allocator.free(s);
     try testing.expectEqualStrings("\"he\\\"llo\\n\"", s);
+}
+
+test "escape DEL in both keys and values" {
+    const Doc = struct { @"k\x7f": []const u8 };
+    const s = try serializeToString(Doc{ .@"k\x7f" = "v\x7f" });
+    defer testing.allocator.free(s);
+    try testing.expectEqualStrings("\"k\\u007f\" = \"v\\u007f\"\n", s);
 }
 
 test "serialize flat struct" {

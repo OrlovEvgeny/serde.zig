@@ -104,7 +104,7 @@ const Parser = struct {
         const top: Cursor = .{ .table = &root, .scope = &root_scope };
         var current = top;
         while (self.pos < self.input.len) {
-            self.skipTrivia();
+            try self.skipTrivia();
             if (self.pos >= self.input.len) break;
 
             switch (self.input[self.pos]) {
@@ -133,7 +133,7 @@ const Parser = struct {
         if (!std.mem.startsWith(u8, self.input[self.pos..], close)) return error.UnexpectedToken;
         self.pos += close.len;
         self.skipWhitespace();
-        self.skipOptionalComment();
+        try self.skipOptionalComment();
         try self.expectNewlineOrEof();
 
         var parent = root;
@@ -203,7 +203,7 @@ const Parser = struct {
         errdefer value.deinit(self.allocator);
         if (!in_line) {
             self.skipWhitespace();
-            self.skipOptionalComment();
+            try self.skipOptionalComment();
             try self.expectNewlineOrEof();
         }
         var target = table;
@@ -300,6 +300,43 @@ const Parser = struct {
         return self.parseNumber();
     }
 
+    const TextKind = enum { basic, literal, multiline_basic, multiline_literal, comment };
+
+    // The grammar outside strings and comments is ASCII. Validate raw text as
+    // we consume it, so escapes are never mistaken for raw control characters.
+    fn rawText(self: *Parser, comptime kind: TextKind) ParseError![]const u8 {
+        const start = self.pos;
+        const multiline = kind == .multiline_basic or kind == .multiline_literal;
+        while (self.pos < self.input.len) {
+            const c = self.input[self.pos];
+            // The caller already classified the first byte. In particular a
+            // single quote inside a multiline string is content, not a delimiter.
+            if (self.pos != start and switch (kind) {
+                .basic, .multiline_basic => c == '"' or c == '\\',
+                .literal, .multiline_literal => c == '\'',
+                .comment => c == '\r' or c == '\n',
+            }) break;
+            if (c >= 0x80) {
+                const n = std.unicode.utf8ByteSequenceLength(c) catch return error.InvalidUnicode;
+                const remaining = self.input[self.pos..];
+                if (remaining.len < n) return error.InvalidUnicode;
+                _ = std.unicode.utf8Decode(remaining[0..n]) catch return error.InvalidUnicode;
+                self.pos += n;
+            } else if (c == '\r' and multiline) {
+                if (!self.eatNewline()) return error.InvalidString;
+            } else {
+                const allowed = switch (c) {
+                    '\t', 0x20...0x7e => true,
+                    '\n' => multiline,
+                    else => false,
+                };
+                if (!allowed) return if (kind == .comment) error.UnexpectedToken else error.InvalidString;
+                self.pos += 1;
+            }
+        }
+        return self.input[start..self.pos];
+    }
+
     fn parseBasicString(self: *Parser) ParseError![]const u8 {
         self.pos += 1; // skip opening "
         var out: std.ArrayList(u8) = .empty;
@@ -307,7 +344,6 @@ const Parser = struct {
 
         while (self.pos < self.input.len) {
             const c = self.input[self.pos];
-            if (c == '\n' or c == '\r') return error.InvalidString;
             if (c == '"') {
                 self.pos += 1;
                 return out.toOwnedSlice(self.allocator) catch return error.OutOfMemory;
@@ -316,8 +352,7 @@ const Parser = struct {
                 self.pos += 1;
                 try self.parseEscape(&out);
             } else {
-                out.append(self.allocator, c) catch return error.OutOfMemory;
-                self.pos += 1;
+                try out.appendSlice(self.allocator, try self.rawText(.basic));
             }
         }
         return error.UnexpectedEof;
@@ -327,13 +362,12 @@ const Parser = struct {
         self.pos += 1; // skip opening '
         const start = self.pos;
         while (self.pos < self.input.len) {
-            if (self.input[self.pos] == '\n' or self.input[self.pos] == '\r') return error.InvalidString;
             if (self.input[self.pos] == '\'') {
                 const result = self.allocator.dupe(u8, self.input[start..self.pos]) catch return error.OutOfMemory;
                 self.pos += 1;
                 return result;
             }
-            self.pos += 1;
+            _ = try self.rawText(.literal);
         }
         return error.UnexpectedEof;
     }
@@ -358,17 +392,19 @@ const Parser = struct {
             const c = self.input[self.pos];
             if (c == '\\') {
                 self.pos += 1;
-                if (self.pos < self.input.len and (self.input[self.pos] == '\n' or self.input[self.pos] == '\r')) {
-                    // Line-ending backslash: skip whitespace and newlines.
-                    while (self.pos < self.input.len and (self.input[self.pos] == '\n' or self.input[self.pos] == '\r' or self.input[self.pos] == ' ' or self.input[self.pos] == '\t')) {
-                        self.pos += 1;
+                const after_slash = self.pos;
+                self.skipWhitespace();
+                if (self.eatNewline()) {
+                    while (true) {
+                        self.skipWhitespace();
+                        if (!self.eatNewline()) break;
                     }
                 } else {
+                    self.pos = after_slash;
                     try self.parseEscape(&out);
                 }
             } else {
-                out.append(self.allocator, c) catch return error.OutOfMemory;
-                self.pos += 1;
+                try out.appendSlice(self.allocator, try self.rawText(.multiline_basic));
             }
         }
         return error.UnexpectedEof;
@@ -390,8 +426,7 @@ const Parser = struct {
                 self.pos += 3;
                 return out.toOwnedSlice(self.allocator) catch return error.OutOfMemory;
             }
-            out.append(self.allocator, self.input[self.pos]) catch return error.OutOfMemory;
-            self.pos += 1;
+            try out.appendSlice(self.allocator, try self.rawText(.multiline_literal));
         }
         return error.UnexpectedEof;
     }
@@ -536,7 +571,7 @@ const Parser = struct {
             items.deinit(self.allocator);
         }
 
-        self.skipTrivia();
+        try self.skipTrivia();
         if (self.pos < self.input.len and self.input[self.pos] == ']') {
             self.pos += 1;
             const empty = items.toOwnedSlice(self.allocator) catch return error.OutOfMemory;
@@ -549,11 +584,11 @@ const Parser = struct {
                 val.deinit(self.allocator);
                 return error.OutOfMemory;
             };
-            self.skipTrivia();
+            try self.skipTrivia();
             if (self.pos >= self.input.len) return error.UnexpectedEof;
             if (self.input[self.pos] == ',') {
                 self.pos += 1;
-                self.skipTrivia();
+                try self.skipTrivia();
                 if (self.pos < self.input.len and self.input[self.pos] == ']') {
                     self.pos += 1;
                     break;
@@ -623,24 +658,17 @@ const Parser = struct {
         return false;
     }
 
-    fn skipTrivia(self: *Parser) void {
+    fn skipTrivia(self: *Parser) ParseError!void {
         while (true) {
             self.skipWhitespace();
-            self.skipOptionalComment();
+            try self.skipOptionalComment();
             if (!self.eatNewline()) return;
         }
     }
 
-    fn skipComment(self: *Parser) void {
-        while (self.pos < self.input.len and self.input[self.pos] != '\n' and self.input[self.pos] != '\r') {
-            self.pos += 1;
-        }
-    }
-
-    fn skipOptionalComment(self: *Parser) void {
-        if (self.pos < self.input.len and self.input[self.pos] == '#') {
-            self.skipComment();
-        }
+    fn skipOptionalComment(self: *Parser) ParseError!void {
+        if (self.pos < self.input.len and self.input[self.pos] == '#')
+            _ = try self.rawText(.comment);
     }
 
     fn expectNewlineOrEof(self: *Parser) ParseError!void {
@@ -1096,4 +1124,39 @@ test "horizontal whitespace on either side of key dots" {
     const inner = t.get("a").?.table.get("b").?.table.get("c").?.table.get("d").?.table.get("e").?.table;
     try expectInt(inner, "f", 2);
     try testing.expectError(error.UnexpectedToken, parse(testing.allocator, "a\n.b=1"));
+}
+
+test "raw TOML text rejects controls and malformed UTF-8 in every text position" {
+    for ([_][]const u8{
+        "a=\"bad\x00\"", "a='bad\x7f'",   "a=\"\"\"a\rb\"\"\"",  "a='''a\rb'''",
+        "'key\x01'=1",   "a='''a\x0c'''", "a=\"\"\"a\x0b\"\"\"",
+    }) |doc| try testing.expectError(error.InvalidString, parse(testing.allocator, doc));
+    for ([_][]const u8{
+        "#\x00", "a=1 #\x7f", "[a] #\x01", "a=[1, #\x0c\n2]",
+    }) |doc| try testing.expectError(error.UnexpectedToken, parse(testing.allocator, doc));
+    for ([_][]const u8{
+        "a='\xc3'",                 "a=\"\xc0\xaf\"",             "#\x80", "a=1 #\xf0\x9f", "'\xed\xa0\x80'=1",
+        "a='''\xf4\x90\x80\x80'''", "a=\"\"\"\xe2\x28\xa1\"\"\"",
+    }) |doc| try testing.expectError(error.InvalidUnicode, parse(testing.allocator, doc));
+}
+
+test "raw TOML validation preserves escape values, unicode and legal whitespace" {
+    var t = try parse(testing.allocator, "# café\t🐈\r\n\"猫\"=\"\\u0000\\u007F\t€\"\r\na='''\r\n𝄞\r\n猫'''\nb=\"\"\"x\\ \t\r\n \t\r\ny\"\"\"");
+    defer freeTable(testing.allocator, &t);
+    try expectString(t, "猫", "\x00\x7f\t€");
+    try expectString(t, "a", "𝄞\r\n猫");
+    try expectString(t, "b", "xy");
+}
+
+test "raw TOML validates continuation and frees partial documents on allocation failure" {
+    try testing.expectError(error.InvalidEscape, parse(testing.allocator, "a=\"\"\"x\\\ry\"\"\""));
+    try testing.expectError(error.InvalidString, parse(testing.allocator, "a=\"\"\"x\\\n\ry\"\"\""));
+    const Case = struct {
+        fn run(allocator: Allocator) !void {
+            var t = try parse(allocator, "a=[\"✓\\u0000🐈\", '€'] # 猫\t\r\n");
+            defer freeTable(allocator, &t);
+            try testing.expectEqualStrings("✓\x00🐈", t.get("a").?.array[0].string);
+        }
+    };
+    try testing.checkAllAllocationFailures(testing.allocator, Case.run, .{});
 }
