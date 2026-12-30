@@ -10,10 +10,10 @@ serde.zig uses Zig's comptime reflection (`@typeInfo`) to serialize and deserial
 
 ## Quick start
 
-Add the v1.3.0 dependency:
+Add the v1.3.1 dependency:
 
 ```sh
-zig fetch --save https://github.com/OrlovEvgeny/serde.zig/archive/refs/tags/v1.3.0.tar.gz
+zig fetch --save https://github.com/OrlovEvgeny/serde.zig/archive/refs/tags/v1.3.1.tar.gz
 ```
 
 In `build.zig`, connect the public module to your executable:
@@ -70,7 +70,8 @@ with Zig 0.17.1 in the weekly and manually triggered
 [compatibility workflow](https://github.com/OrlovEvgeny/serde.zig/actions/workflows/macos.yml).
 Tagged releases run the stable Zig test matrix on Linux.
 
-See the [v1.3.0 release notes](docs/v1.3.0.md) for changes and migration details.
+See the [v1.3.1 release notes](docs/v1.3.1.md) for TOML and YAML fixes, and
+the [v1.3.0 release notes](docs/v1.3.0.md) for earlier migration details.
 
 ## Why serde.zig?
 
