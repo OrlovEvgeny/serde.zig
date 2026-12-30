@@ -1047,3 +1047,53 @@ test "managed decode rejects partial documents" {
     defer ok.deinit();
     try testing.expectEqualSlices(i64, &.{ 1, 2 }, ok.value.values);
 }
+
+test "empty YAML collections are not null" {
+    const Hidden = struct {
+        ignored: i32 = 0,
+        pub const serde_options = .{ .skip = .{ .ignored = .always } };
+    };
+    const alloc = testing.allocator;
+    const empty = try toSlice(alloc, @as([]const i32, &.{}));
+    defer alloc.free(empty);
+    try testing.expectEqualStrings("[]\n", empty);
+    const hidden = try toSlice(alloc, Hidden{ .ignored = 7 });
+    defer alloc.free(hidden);
+    try testing.expectEqualStrings("{}\n", hidden);
+
+    var m = compat.initMap(std.StringHashMap(i32), alloc);
+    defer compat.deinitMap(&m, alloc);
+    const T = struct { list: []const i32, map: std.StringHashMap(i32), absent: ?i32, hidden: Hidden };
+    const bytes = try toSlice(alloc, T{ .list = &.{}, .map = m, .absent = null, .hidden = .{} });
+    defer alloc.free(bytes);
+    var parsed = try fromSliceManaged(T, alloc, bytes);
+    defer parsed.deinit();
+    try testing.expectEqual(@as(usize, 0), parsed.value.list.len);
+    try testing.expectEqual(@as(usize, 0), parsed.value.map.count());
+    try testing.expectEqual(@as(?i32, null), parsed.value.absent);
+    try testing.expectEqual(@as(i32, 0), parsed.value.hidden.ignored);
+}
+
+test "sequence children retain their mapping fields and nested sequence boundaries" {
+    const Row = struct { id: i32, name: []const u8, values: []const []const i32 };
+    const T = struct { rows: []const Row, total: usize };
+    const input: T = .{ .rows = &.{
+        .{ .id = 1, .name = "alpha", .values = &.{ &.{}, &.{ 2, 3 } } },
+        .{ .id = 2, .name = "beta", .values = &.{} },
+    }, .total = 2 };
+    for ([_]u8{ 0, 1, 2, 4 }) |indent| {
+        const bytes = try toSliceWith(testing.allocator, input, .{ .indent = indent });
+        defer testing.allocator.free(bytes);
+        var parsed = try fromSliceManaged(T, testing.allocator, bytes);
+        defer parsed.deinit();
+        try testing.expectEqualDeep(input, parsed.value);
+    }
+}
+
+test "empty YAML collection markers propagate output failure" {
+    var failing = testing.FailingAllocator.init(testing.allocator, .{ .fail_index = 0 });
+    try testing.expectError(error.WriteFailed, toSlice(failing.allocator(), @as([]const i32, &.{})));
+    var buffer: [1]u8 = undefined;
+    var out: compat.Io.Writer = .fixed(&buffer);
+    try testing.expectError(error.WriteFailed, toWriter(&out, struct {}{}));
+}

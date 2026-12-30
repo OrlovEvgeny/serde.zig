@@ -8,6 +8,7 @@ const reflect = @import("../../reflect.zig");
 pub const SerializeError = error{ OutOfMemory, WriteFailed };
 
 pub const Options = struct {
+    /// Number of spaces per nesting level (at least one).
     indent: u8 = 2,
     explicit_start: bool = false,
     explicit_end: bool = false,
@@ -30,7 +31,7 @@ pub const Serializer = struct {
     }
 
     pub fn initWith(out: *compat.Io.Writer, opts: Options) Serializer {
-        return .{ .out = out, .depth = 0, .indent_size = opts.indent, .is_map_value = false, .opts = opts };
+        return .{ .out = out, .depth = 0, .indent_size = @max(1, opts.indent), .is_map_value = false, .opts = opts };
     }
 
     pub fn serializeBool(self: *Serializer, value: bool) Error!void {
@@ -250,7 +251,10 @@ pub const StructSerializer = struct {
     }
 
     pub fn end(self: *StructSerializer) Error!void {
-        _ = self;
+        if (self.first) {
+            writeIndent(self.out, self.depth, self.indent_size) catch return error.WriteFailed;
+            self.out.writeAll("{}") catch return error.WriteFailed;
+        }
     }
 };
 
@@ -265,17 +269,17 @@ pub const ArraySerializer = struct {
     pub const Error = SerializeError;
 
     pub fn serializeBool(self: *ArraySerializer, value: bool) Error!void {
-        try self.writePrefix();
+        try self.writePrefix("- ");
         self.out.writeAll(if (value) "true" else "false") catch return error.WriteFailed;
     }
 
     pub fn serializeInt(self: *ArraySerializer, value: anytype) Error!void {
-        try self.writePrefix();
+        try self.writePrefix("- ");
         self.out.print("{d}", .{value}) catch return error.WriteFailed;
     }
 
     pub fn serializeFloat(self: *ArraySerializer, value: anytype) Error!void {
-        try self.writePrefix();
+        try self.writePrefix("- ");
         if (std.math.isNan(value)) {
             self.out.writeAll(".nan") catch return error.WriteFailed;
             return;
@@ -292,7 +296,7 @@ pub const ArraySerializer = struct {
     }
 
     pub fn serializeString(self: *ArraySerializer, value: []const u8) Error!void {
-        try self.writePrefix();
+        try self.writePrefix("- ");
         if (value.len == 0) {
             self.out.writeAll("''") catch return error.WriteFailed;
             return;
@@ -305,20 +309,20 @@ pub const ArraySerializer = struct {
     }
 
     pub fn serializeNull(self: *ArraySerializer) Error!void {
-        try self.writePrefix();
+        try self.writePrefix("- ");
         self.out.writeAll(nullReprString(self.opts.null_repr)) catch return error.WriteFailed;
     }
 
     pub fn serializeVoid(self: *ArraySerializer) Error!void {
-        try self.writePrefix();
+        try self.writePrefix("- ");
         self.out.writeAll(nullReprString(self.opts.null_repr)) catch return error.WriteFailed;
     }
 
     pub fn beginStruct(self: *ArraySerializer) Error!StructSerializer {
-        try self.writePrefix();
+        try self.writePrefix("-\n");
         return .{
             .out = self.out,
-            .depth = self.depth,
+            .depth = self.depth + 1,
             .indent_size = self.indent_size,
             .is_map_value = true,
             .opts = self.opts,
@@ -327,7 +331,7 @@ pub const ArraySerializer = struct {
     }
 
     pub fn beginArray(self: *ArraySerializer) Error!ArraySerializer {
-        try self.writePrefix();
+        try self.writePrefix("-\n");
         return .{
             .out = self.out,
             .depth = self.depth + 1,
@@ -339,16 +343,19 @@ pub const ArraySerializer = struct {
     }
 
     pub fn end(self: *ArraySerializer) Error!void {
-        _ = self;
+        if (self.first) {
+            writeIndent(self.out, self.depth, self.indent_size) catch return error.WriteFailed;
+            self.out.writeAll("[]") catch return error.WriteFailed;
+        }
     }
 
-    fn writePrefix(self: *ArraySerializer) Error!void {
+    fn writePrefix(self: *ArraySerializer, comptime marker: []const u8) Error!void {
         if (!self.first) {
             self.out.writeByte('\n') catch return error.WriteFailed;
         }
         self.first = false;
         writeIndent(self.out, self.depth, self.indent_size) catch return error.WriteFailed;
-        self.out.writeAll("- ") catch return error.WriteFailed;
+        self.out.writeAll(marker) catch return error.WriteFailed;
     }
 };
 
