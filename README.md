@@ -433,6 +433,10 @@ const yaml_bytes = try serde.yaml.toSlice(allocator, server);
 // debug: true
 ```
 
+The typed YAML decoders and `serde.yaml.parseValue` read a single document.
+For a stream with multiple documents, use `serde.yaml.parseAllValues` instead
+of relying on the first document being returned.
+
 ### XML
 
 ```zig
